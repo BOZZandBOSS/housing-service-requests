@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Annotated
 
@@ -8,7 +9,18 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session, joinedload
+from starlette.datastructures import FormData, UploadFile
 
+from app.attachments import (
+    MAX_ATTACHMENTS,
+    AttachmentError,
+    attachment_form,
+    attachment_response,
+    download_resources,
+    remove_attachment,
+    save_attachment,
+    validate_upload,
+)
 from app.auth import (
     COOKIE_NAME,
     check_csrf,
@@ -18,9 +30,10 @@ from app.auth import (
     set_session_cookie,
     verify_password,
 )
-from app.config import Settings
+from app.config import STATIC_DIR, Settings
 from app.database import get_db
 from app.models import (
+    Attachment,
     Executor,
     RequestHistory,
     RequestStatus,
@@ -32,10 +45,9 @@ from app.models import (
 
 settings = Settings()
 app = FastAPI(title=settings.app_name, debug=settings.app_debug)
-app.mount(
-    "/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static"
-)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
+templates.env.globals["max_attachments"] = MAX_ATTACHMENTS
 templates.env.globals["status_labels"] = {
     RequestStatus.DRAFT: "Черновик",
     RequestStatus.NEW: "Новая",
@@ -43,7 +55,7 @@ templates.env.globals["status_labels"] = {
     RequestStatus.CLOSED: "Закрыта",
 }
 DB = Annotated[Session, Depends(get_db)]
-# Номер заявки должен помещаться в положительный INTEGER PostgreSQL до SQL.
+# Номера заявок и вложений должны помещаться в положительный INTEGER PostgreSQL.
 RequestID = Annotated[int, PathParameter(ge=1, le=2147483647)]
 DISPATCHER_STATUSES = (
     RequestStatus.NEW,
@@ -271,6 +283,19 @@ def request_detail(request: Request, request_id: RequestID, db: DB):
     if user is None:
         return RedirectResponse("/login", status_code=303)
     service_request = get_own_request(db, request_id, user.id)
+    return resident_detail_response(request, db, session, user, service_request)
+
+
+def resident_detail_response(
+    request,
+    db,
+    session,
+    user,
+    service_request,
+    *,
+    attachment_error=None,
+    status_code=200,
+):
     return templates.TemplateResponse(
         request=request,
         name="request_detail.html",
@@ -279,7 +304,9 @@ def request_detail(request: Request, request_id: RequestID, db: DB):
             "csrf_token": session.csrf_token,
             "service_request": service_request,
             "history": request_history(db, service_request.id),
+            "attachment_error": attachment_error,
         },
+        status_code=status_code,
     )
 
 
@@ -610,3 +637,119 @@ def close_request(
     )
     db.commit()
     return RedirectResponse(f"/dispatcher/requests/{request_id}", status_code=303)
+
+
+def lock_own_draft_for_attachments(
+    db: Session, request_id: int, resident_id: int
+) -> None:
+    # Сериализует изменение вложений и отправку заявки одной блокировкой строки.
+    result = db.execute(
+        update(ServiceRequest)
+        .where(
+            ServiceRequest.id == request_id,
+            ServiceRequest.resident_id == resident_id,
+            ServiceRequest.status == RequestStatus.DRAFT,
+        )
+        .values(updated_at=utc_now())
+    )
+    if result.rowcount != 1:
+        raise HTTPException(status_code=404, detail="Черновик не найден")
+
+
+def get_attachment(db: Session, request_id: int, attachment_id: int) -> Attachment:
+    attachment = db.scalar(
+        select(Attachment).where(
+            Attachment.id == attachment_id, Attachment.request_id == request_id
+        )
+    )
+    if attachment is None:
+        raise HTTPException(status_code=404, detail="Вложение не найдено")
+    return attachment
+
+
+@app.post("/resident/requests/{request_id}/attachments")
+def upload_attachment(
+    request: Request,
+    request_id: RequestID,
+    db: DB,
+    form: Annotated[FormData, Depends(attachment_form)],
+):
+    session = get_session(request, db)
+    user = require_role(session, Role.RESIDENT)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    csrf_token = form.get("csrf_token")
+    check_csrf(session, csrf_token if isinstance(csrf_token, str) else "")
+    draft = get_own_draft(db, request_id, user.id)
+    file = form.get("file")
+
+    try:
+        if not isinstance(file, UploadFile):
+            raise AttachmentError("Выберите файл.")
+        media_type, size, filename = validate_upload(file)
+        lock_own_draft_for_attachments(db, request_id, user.id)
+        if len(draft.attachments) >= MAX_ATTACHMENTS:
+            raise AttachmentError(
+                f"К заявке можно приложить до {MAX_ATTACHMENTS} файлов."
+            )
+        save_attachment(
+            db,
+            settings.attachments_dir,
+            Attachment(
+                request_id=request_id,
+                filename=filename,
+                media_type=media_type,
+                size=size,
+            ),
+            file,
+        )
+    except AttachmentError as error:
+        db.rollback()
+        return resident_detail_response(
+            request,
+            db,
+            session,
+            user,
+            draft,
+            attachment_error=str(error),
+            status_code=422,
+        )
+    return RedirectResponse(f"/resident/requests/{request_id}", status_code=303)
+
+
+@app.post("/resident/requests/{request_id}/attachments/{attachment_id}/delete")
+def delete_attachment(
+    request: Request,
+    request_id: RequestID,
+    attachment_id: RequestID,
+    db: DB,
+    csrf_token: Annotated[str, Form()] = "",
+):
+    session = get_session(request, db)
+    user = require_role(session, Role.RESIDENT)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    check_csrf(session, csrf_token)
+    lock_own_draft_for_attachments(db, request_id, user.id)
+    attachment = get_attachment(db, request_id, attachment_id)
+    remove_attachment(db, settings.attachments_dir, attachment)
+    return RedirectResponse(f"/resident/requests/{request_id}", status_code=303)
+
+
+@app.get("/requests/{request_id}/attachments/{attachment_id}")
+def download_attachment(
+    request: Request,
+    request_id: RequestID,
+    attachment_id: RequestID,
+    db: DB,
+    resources: Annotated[ExitStack, Depends(download_resources)],
+):
+    session = get_session(request, db)
+    if session is None or session.user is None:
+        return RedirectResponse("/login", status_code=303)
+    if session.user.role == Role.DISPATCHER:
+        get_dispatcher_request(db, request_id)
+    else:
+        get_own_request(db, request_id, session.user.id)
+    attachment = get_attachment(db, request_id, attachment_id)
+    return attachment_response(settings.attachments_dir, attachment, resources)

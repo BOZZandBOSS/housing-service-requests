@@ -546,6 +546,17 @@ input {
     white-space: pre-wrap;
 }
 
+.draft-page .draft-attachments {
+    display: grid;
+    gap: 8px;
+    padding: 0;
+    list-style: none;
+}
+
+.draft-page .draft-attachments a {
+    min-width: 0;
+}
+
 .draft-page .request-filter {
     display: flex;
     align-items: center;

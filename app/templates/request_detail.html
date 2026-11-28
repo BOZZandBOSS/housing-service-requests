@@ -4,6 +4,7 @@
 
 {% block content %}
 {% set is_dispatcher = user.role.value == 'dispatcher' %}
+{% set can_edit_attachments = not is_dispatcher and service_request.status.value == 'draft' %}
 <div class="draft-page">
     <header class="draft-header">
         <a class="draft-brand" href="/">Жилищная служба</a>
@@ -40,6 +41,40 @@
             <dd class="draft-description">{{ service_request.closing_comment }}</dd>
             {% endif %}
         </dl>
+        {% if can_edit_attachments or service_request.attachments %}
+        <h2>Вложения</h2>
+        {% if service_request.attachments %}
+        <ul class="draft-attachments">
+            {% for attachment in service_request.attachments %}
+            <li class="draft-actions">
+                <a href="/requests/{{ service_request.id }}/attachments/{{ attachment.id }}">{{ attachment.filename }}</a>
+                {% if can_edit_attachments %}
+                <form method="post" action="/resident/requests/{{ service_request.id }}/attachments/{{ attachment.id }}/delete">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button class="draft-logout" type="submit" aria-label="Удалить вложение {{ attachment.filename }}">Удалить</button>
+                </form>
+                {% endif %}
+            </li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+        {% if can_edit_attachments %}
+        {% if attachment_error %}<p class="draft-error" id="attachment-error" role="alert">{{ attachment_error }}</p>{% endif %}
+        {% if service_request.attachments|length < max_attachments %}
+        <form class="draft-form" method="post" enctype="multipart/form-data" action="/resident/requests/{{ service_request.id }}/attachments">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="draft-field">
+                <label for="attachment-file">Фото или видео</label>
+                <p class="draft-hint" id="attachment-hint">До {{ max_attachments }} файлов. JPEG и PNG до 10 МБ, MP4 до 30 МБ.</p>
+                <input id="attachment-file" type="file" name="file" accept="image/jpeg,image/png,video/mp4" required aria-describedby="attachment-hint{% if attachment_error %} attachment-error{% endif %}"{% if attachment_error %} aria-invalid="true"{% endif %}>
+            </div>
+            <div class="draft-actions"><button class="draft-button" type="submit">Добавить файл</button></div>
+        </form>
+        {% elif not attachment_error %}
+        <p class="draft-note">Достигнут лимит: {{ max_attachments }} файла.</p>
+        {% endif %}
+        {% endif %}
+        {% endif %}
         {% if is_dispatcher and service_request.status.value == 'new' %}
         <h2>Начало работы</h2>
         {% if assignment_error %}<p class="draft-error" id="assignment-error" role="alert">{{ assignment_error }}</p>{% endif %}

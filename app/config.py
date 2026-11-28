@@ -3,6 +3,9 @@ from pathlib import Path
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+APP_DIR = Path(__file__).resolve().parent
+STATIC_DIR = APP_DIR / "static"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -14,6 +17,7 @@ class Settings(BaseSettings):
     app_name: str = "Заявки в жилищную службу"
     app_debug: bool = False
     session_cookie_secure: bool = False
+    attachments_dir: Path = APP_DIR.parent / "uploads"
 
     @field_validator("app_name")
     @classmethod
@@ -21,6 +25,14 @@ class Settings(BaseSettings):
         if not value.strip():
             raise ValueError("APP_NAME не может быть пустым")
         return value
+
+    @field_validator("attachments_dir")
+    @classmethod
+    def private_attachments_directory(cls, value: Path) -> Path:
+        directory = value.resolve()
+        if directory.is_relative_to(STATIC_DIR.resolve()):
+            raise ValueError("Хранилище вложений должно быть вне каталога static")
+        return directory
 
 
 class DatabaseSettings(BaseSettings):

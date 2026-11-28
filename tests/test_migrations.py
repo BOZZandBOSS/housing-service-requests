@@ -20,6 +20,10 @@ def test_migration_upgrade_downgrade_and_metadata():
             == []
         )
         assert "service_requests" in inspect(connection).get_table_names()
+        assert "attachments" in inspect(connection).get_table_names()
+        command.downgrade(config, "0002")
+        assert "attachments" not in inspect(connection).get_table_names()
+        assert "auth_sessions" in inspect(connection).get_table_names()
         command.downgrade(config, "0001")
         assert "auth_sessions" not in inspect(connection).get_table_names()
         assert "users" in inspect(connection).get_table_names()
@@ -45,6 +49,7 @@ def test_offline_sql_with_special_password(monkeypatch, capsys):
     command.upgrade(config, "head", sql=True)
     sql = output.getvalue()
     assert "CREATE TABLE service_requests" in sql
+    assert "CREATE TABLE attachments" in sql
     assert "TIMESTAMP WITH TIME ZONE" in sql
     assert "CONSTRAINT request_status CHECK" in sql
     assert "fictional" not in sql

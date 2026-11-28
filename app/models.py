@@ -122,6 +122,22 @@ class ServiceRequest(Base):
     history: Mapped[list["RequestHistory"]] = relationship(
         back_populates="request", passive_deletes="all"
     )
+    attachments: Mapped[list["Attachment"]] = relationship(
+        order_by="Attachment.id", passive_deletes="all"
+    )
+
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(
+        ForeignKey("service_requests.id", ondelete="RESTRICT"), index=True
+    )
+    storage_key: Mapped[str] = mapped_column(String(32), unique=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    media_type: Mapped[str] = mapped_column(String(10))
+    size: Mapped[int]
 
 
 class RequestHistory(Base):

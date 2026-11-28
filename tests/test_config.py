@@ -3,13 +3,14 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from app.config import Settings
+from app.config import APP_DIR, STATIC_DIR, Settings
 
 
 @pytest.fixture(autouse=True)
 def clear_settings_env(monkeypatch):
     monkeypatch.delenv("APP_NAME", raising=False)
     monkeypatch.delenv("APP_DEBUG", raising=False)
+    monkeypatch.delenv("ATTACHMENTS_DIR", raising=False)
     for name in (
         "POSTGRES_HOST",
         "POSTGRES_PORT",
@@ -25,6 +26,16 @@ def test_defaults_without_env_file():
 
     assert settings.app_name == "Заявки в жилищную службу"
     assert settings.app_debug is False
+    assert settings.attachments_dir == APP_DIR.parent / "uploads"
+
+
+def test_attachments_directory_cannot_be_in_static(tmp_path, monkeypatch):
+    alias = tmp_path / "public"
+    alias.symlink_to(STATIC_DIR, target_is_directory=True)
+    monkeypatch.setenv("ATTACHMENTS_DIR", str(alias / "uploads"))
+
+    with pytest.raises(ValidationError, match="вне каталога static"):
+        Settings(_env_file=None)
 
 
 def test_reads_dotenv_and_ignores_extra_variables(tmp_path):
