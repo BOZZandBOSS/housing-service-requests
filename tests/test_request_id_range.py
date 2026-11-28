@@ -16,6 +16,7 @@ REQUEST_ROUTES = [
     (Role.RESIDENT, "POST", "/resident/requests/{request_id}/submit"),
     (Role.DISPATCHER, "GET", "/dispatcher/requests/{request_id}"),
     (Role.DISPATCHER, "POST", "/dispatcher/requests/{request_id}/start"),
+    (Role.DISPATCHER, "POST", "/dispatcher/requests/{request_id}/close"),
 ]
 
 

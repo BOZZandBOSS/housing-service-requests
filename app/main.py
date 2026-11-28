@@ -455,6 +455,8 @@ def dispatcher_detail_response(
     service_request,
     *,
     assignment_error=None,
+    closing_comment="",
+    closing_error=None,
     status_code=200,
 ):
     return templates.TemplateResponse(
@@ -471,6 +473,8 @@ def dispatcher_detail_response(
             if service_request.status == RequestStatus.NEW
             else [],
             "assignment_error": assignment_error,
+            "closing_comment": closing_comment,
+            "closing_error": closing_error,
         },
         status_code=status_code,
     )
@@ -537,6 +541,71 @@ def start_request(
             new_status=RequestStatus.IN_PROGRESS,
             comment=f"Назначен исполнитель: {executor.name}.",
             created_at=started_at,
+        )
+    )
+    db.commit()
+    return RedirectResponse(f"/dispatcher/requests/{request_id}", status_code=303)
+
+
+@app.post("/dispatcher/requests/{request_id}/close")
+def close_request(
+    request: Request,
+    request_id: RequestID,
+    db: DB,
+    csrf_token: Annotated[str, Form()] = "",
+    closing_comment: Annotated[str, Form()] = "",
+):
+    session = get_session(request, db)
+    user = require_role(session, Role.DISPATCHER)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    check_csrf(session, csrf_token)
+    service_request = get_dispatcher_request(db, request_id)
+    status_error = "Закрыть можно только заявку в работе"
+    if service_request.status != RequestStatus.IN_PROGRESS:
+        raise HTTPException(status_code=409, detail=status_error)
+
+    comment = closing_comment.strip()
+    error = None
+    if not comment:
+        error = "Укажите итоговый комментарий."
+    elif "\x00" in comment:
+        error = "Комментарий не должен содержать нулевой символ."
+    elif len(comment) > 10000:
+        error = "Комментарий должен содержать не более 10000 символов."
+    if error:
+        return dispatcher_detail_response(
+            request,
+            db,
+            session,
+            user,
+            service_request,
+            closing_comment=closing_comment,
+            closing_error=error,
+            status_code=422,
+        )
+
+    closed_at = utc_now()
+    result = db.execute(
+        update(ServiceRequest)
+        .where(
+            ServiceRequest.id == request_id,
+            ServiceRequest.status == RequestStatus.IN_PROGRESS,
+        )
+        .values(
+            status=RequestStatus.CLOSED, closing_comment=comment, updated_at=closed_at
+        )
+    )
+    if result.rowcount != 1:
+        raise HTTPException(status_code=409, detail=status_error)
+    db.add(
+        RequestHistory(
+            request_id=request_id,
+            actor_id=user.id,
+            previous_status=RequestStatus.IN_PROGRESS,
+            new_status=RequestStatus.CLOSED,
+            comment=comment,
+            created_at=closed_at,
         )
     )
     db.commit()

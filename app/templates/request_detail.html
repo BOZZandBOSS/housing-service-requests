@@ -35,6 +35,10 @@
             <dd>{% if service_request.executor %}{{ service_request.executor.name }}{% if service_request.executor.specialization %} · {{ service_request.executor.specialization }}{% endif %}{% else %}Не назначен{% endif %}</dd>
             <dt>Дата создания (UTC)</dt>
             <dd>{{ service_request.created_at.strftime('%d.%m.%Y %H:%M') }} UTC</dd>
+            {% if service_request.status.value == 'closed' and service_request.closing_comment %}
+            <dt>Итоговый комментарий</dt>
+            <dd class="draft-description">{{ service_request.closing_comment }}</dd>
+            {% endif %}
         </dl>
         {% if is_dispatcher and service_request.status.value == 'new' %}
         <h2>Начало работы</h2>
@@ -56,6 +60,19 @@
         {% else %}
         <p class="draft-note">В справочнике пока нет исполнителей. Назначение станет доступно после его заполнения.</p>
         {% endif %}
+        {% endif %}
+        {% if is_dispatcher and service_request.status.value == 'in_progress' %}
+        <h2>Закрытие заявки</h2>
+        <form class="draft-form" method="post" action="/dispatcher/requests/{{ service_request.id }}/close">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="draft-field">
+                <label for="closing_comment">Итоговый комментарий</label>
+                <p class="draft-hint" id="closing-hint">До 10 000 символов.</p>
+                <textarea id="closing_comment" name="closing_comment" rows="4" required aria-describedby="closing-hint{% if closing_error %} closing-error{% endif %}"{% if closing_error %} aria-invalid="true"{% endif %}>{{ closing_comment }}</textarea>
+                {% if closing_error %}<p class="draft-error" id="closing-error" role="alert">{{ closing_error }}</p>{% endif %}
+            </div>
+            <div class="draft-actions"><button class="draft-button" type="submit">Закрыть заявку</button></div>
+        </form>
         {% endif %}
         <h2>История заявки</h2>
         {% if history %}
