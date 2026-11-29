@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+
+{% block title %}Аналитика заявок — Жилищная служба{% endblock %}
+
+{% block content %}
+<div class="draft-page">
+    <header class="draft-header">
+        <a class="draft-brand" href="/">Жилищная служба</a>
+        <div class="draft-account">
+            <p>Логин: {{ user.login }} · Роль: диспетчер</p>
+            <form method="post" action="/logout">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="draft-logout" type="submit">Выйти</button>
+            </form>
+        </div>
+    </header>
+    <main class="draft-panel analytics">
+        <p class="analytics-back"><a href="/dispatcher">К списку заявок</a></p>
+        <h1>Аналитика заявок</h1>
+
+        <h2>Заявки по текущим статусам</h2>
+        <dl class="analytics-totals">
+            {% for status, count in analytics.status_counts.items() %}
+            <div>
+                <dt>{{ status_labels[status] }}</dt>
+                <dd>{{ count }}</dd>
+            </div>
+            {% endfor %}
+        </dl>
+
+        <h2>Поступления и закрытия по дням</h2>
+        <p class="analytics-period">
+            {{ analytics.days[0].day.strftime('%d.%m.%Y') }} — {{ analytics.days[-1].day.strftime('%d.%m.%Y') }}
+            (московское время)
+        </p>
+        {% set peak = analytics.peak %}
+        {% if peak %}
+        <div aria-hidden="true">
+            <ul class="analytics-legend">
+                <li><span class="analytics-submitted"></span>Поступили</li>
+                <li><span class="analytics-closed"></span>Закрыты</li>
+            </ul>
+            <div class="analytics-chart">
+                <div class="analytics-scale"><span>{{ peak }}</span><span>0</span></div>
+                <div class="analytics-days">
+                    {% for day in analytics.days %}
+                    <div class="analytics-day" title="{{ day.day.strftime('%d.%m') }} · Поступили {{ day.submitted }} · Закрыты {{ day.closed }}">
+                        {% if day.submitted %}
+                        <span class="analytics-submitted" style="height: {{ 100 * day.submitted / peak }}%"></span>
+                        {% else %}
+                        <span></span>
+                        {% endif %}
+                        {% if day.closed %}
+                        <span class="analytics-closed" style="height: {{ 100 * day.closed / peak }}%"></span>
+                        {% else %}
+                        <span></span>
+                        {% endif %}
+                        {% if loop.first or loop.last or loop.index in [8, 15, 22] %}
+                        <span class="analytics-date">{{ day.day.strftime('%d.%m') }}</span>
+                        {% endif %}
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+        </div>
+        <details class="analytics-data">
+            <summary>Число заявок по дням</summary>
+            <table>
+                <thead>
+                    <tr><th scope="col">Дата</th><th scope="col">Поступили</th><th scope="col">Закрыты</th></tr>
+                </thead>
+                <tbody>
+                    {% for day in analytics.days %}
+                    <tr>
+                        <th scope="row"><time datetime="{{ day.day.isoformat() }}">{{ day.day.strftime('%d.%m') }}</time></th>
+                        <td>{{ day.submitted }}</td><td>{{ day.closed }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </details>
+        {% else %}
+        <p class="draft-empty">За этот период заявок не поступало и не закрывалось.</p>
+        {% endif %}
+
+        <h2>Среднее время закрытия</h2>
+        <p class="analytics-average">{{ analytics.closing_time_label }}</p>
+        <p class="draft-hint">От отправки до закрытия. Учитываются заявки, закрытые за указанный период.</p>
+    </main>
+</div>
+{% endblock %}

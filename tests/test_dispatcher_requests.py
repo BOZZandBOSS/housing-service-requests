@@ -14,6 +14,7 @@ from app.main import app
 from app.models import (
     AuthSession,
     Base,
+    Executor,
     RequestHistory,
     RequestStatus,
     Role,
@@ -100,6 +101,7 @@ def test_list_all_residents_sent_only_order_and_safe_content(client, requests):
     assert 'method="get" action="/dispatcher"' in page.text
     assert '<label for="status">' in page.text
     assert '<select id="status" name="status">' in page.text
+    assert '<a href="/dispatcher/analytics">Аналитика</a>' in page.text
     assert 'value="draft"' not in page.text
     assert 'method="post" action="/logout"' in page.text
     assert (
@@ -214,6 +216,7 @@ def test_access_checked_for_list_filter_and_cards(client, requests, identity):
         c.cookies.set("session", "a" * 43)
     for url in [
         "/dispatcher",
+        "/dispatcher/analytics",
         "/dispatcher?status=new",
         "/dispatcher?status=draft",
         "/dispatcher/requests/2",
@@ -225,6 +228,161 @@ def test_access_checked_for_list_filter_and_cards(client, requests, identity):
         if identity != "resident":
             assert page.headers["location"] == "/login"
         assert "Место" not in page.text
+
+
+def test_analytics_empty(client):
+    c, factory = client
+    sign_in(c, factory)
+
+    page = c.get("/dispatcher/analytics")
+    assert page.status_code == 200
+    analytics = page.context["analytics"]
+    assert list(analytics.status_counts.values()) == [0, 0, 0]
+    assert len(analytics.days) == 30 and analytics.peak == 0
+    assert analytics.average_closing_time is None
+    assert "Нет данных" in page.text
+    assert "За этот период заявок не поступало и не закрывалось." in page.text
+    assert '<a href="/dispatcher">К списку заявок</a>' in page.text
+
+
+def test_analytics_statuses_history_average_and_moscow_boundaries(client, monkeypatch):
+    c, factory = client
+    sign_in(c, factory)
+    # В Москве уже 30 ноября, хотя в UTC ещё 29-е.
+    now = datetime(2026, 11, 29, 22, tzinfo=UTC)
+    monkeypatch.setattr("app.main.utc_now", lambda: now)
+    start = datetime(2026, 10, 31, 21, tzinfo=UTC)
+    end = datetime(2026, 11, 30, 21, tzinfo=UTC)
+    microsecond = timedelta(microseconds=1)
+    hour = timedelta(hours=1)
+
+    with factory.begin() as db:
+        for status, sent, closed in [
+            (RequestStatus.DRAFT, start, start),
+            (RequestStatus.NEW, start, None),
+            (RequestStatus.NEW, end - microsecond, None),
+            (RequestStatus.IN_PROGRESS, end - timedelta(days=1) - microsecond, None),
+            (RequestStatus.CLOSED, start - 2 * hour, start),
+            (RequestStatus.CLOSED, end - 5 * hour, end - hour),
+            (RequestStatus.CLOSED, start - 3 * hour, start - microsecond),
+            (RequestStatus.CLOSED, end, end),
+            (RequestStatus.CLOSED, None, start),
+        ]:
+            request = ServiceRequest(
+                resident_id=2,
+                status=status,
+                location="Адрес жителя",
+                description="Текст заявки",
+                created_at=start - timedelta(days=60),
+                updated_at=now,
+            )
+            db.add(request)
+            if sent is not None:
+                db.add(
+                    RequestHistory(
+                        request=request,
+                        actor_id=2,
+                        previous_status=RequestStatus.DRAFT,
+                        new_status=RequestStatus.NEW,
+                        created_at=sent,
+                    )
+                )
+            if closed is not None:
+                db.add(
+                    RequestHistory(
+                        request=request,
+                        actor_id=3,
+                        previous_status=RequestStatus.IN_PROGRESS,
+                        new_status=RequestStatus.CLOSED,
+                        created_at=closed,
+                    )
+                )
+        db.add(
+            RequestHistory(
+                request=request,
+                actor_id=3,
+                new_status=RequestStatus.NEW,
+                created_at=start,
+            )
+        )
+
+    page = c.get("/dispatcher/analytics")
+    assert page.status_code == 200
+    analytics = page.context["analytics"]
+    assert analytics.status_counts == {
+        RequestStatus.NEW: 2,
+        RequestStatus.IN_PROGRESS: 1,
+        RequestStatus.CLOSED: 5,
+    }
+    assert len(analytics.days) == 30
+    assert [day.day.day for day in analytics.days] == list(range(1, 31))
+    assert [(day.submitted, day.closed) for day in analytics.days] == (
+        [(1, 2)] + [(0, 0)] * 27 + [(1, 0), (2, 1)]
+    )
+    assert analytics.average_closing_time == 3 * hour
+    assert analytics.peak == 2
+    assert "01.11.2026 — 30.11.2026" in page.text
+    assert '<time datetime="2026-11-30">30.11</time>' in page.text
+    assert "3 ч" in page.text
+    assert "Адрес жителя" not in page.text and "Текст заявки" not in page.text
+
+
+def test_analytics_updates_after_dispatcher_closes_request(client, monkeypatch):
+    c, factory = client
+    with factory.begin() as db:
+        executor = Executor(name="Дежурный")
+        draft = ServiceRequest(resident_id=1, location="Лифт", description="Сломался")
+        db.add_all([executor, draft])
+        db.flush()
+        request_id, executor_id = draft.id, executor.id
+
+    sent = datetime(2026, 11, 29, 20, tzinfo=UTC)
+    monkeypatch.setattr("app.main.utc_now", lambda: sent)
+    sign_in(c, factory, user_id=1)
+    resident_csrf = c.get("/resident").context["csrf_token"]
+    assert (
+        c.post(
+            f"/resident/requests/{request_id}/submit",
+            data={"csrf_token": resident_csrf},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    sign_in(c, factory)
+    before = c.get("/dispatcher/analytics")
+    csrf = before.context["csrf_token"]
+    assert before.context["analytics"].status_counts[RequestStatus.NEW] == 1
+    assert "Нет данных" in before.text
+
+    closed = sent + timedelta(hours=2, minutes=15)
+    monkeypatch.setattr("app.main.utc_now", lambda: closed)
+    assert (
+        c.post(
+            f"/dispatcher/requests/{request_id}/start",
+            data={"csrf_token": csrf, "executor_id": executor_id},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert (
+        c.post(
+            f"/dispatcher/requests/{request_id}/close",
+            data={"csrf_token": csrf, "closing_comment": "Лифт снова работает"},
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+
+    after = c.get("/dispatcher/analytics")
+    analytics = after.context["analytics"]
+    assert list(analytics.status_counts.values()) == [0, 0, 1]
+    assert [(day.submitted, day.closed) for day in analytics.days[-2:]] == [
+        (1, 0),
+        (0, 1),
+    ]
+    assert analytics.average_closing_time == closed - sent
+    assert "2 ч 15 мин" in after.text
 
 
 def test_history_sorted_scoped_escaped_and_views_do_not_write(client, requests):

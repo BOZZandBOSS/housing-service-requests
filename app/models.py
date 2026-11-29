@@ -28,6 +28,13 @@ class RequestStatus(str, Enum):
     CLOSED = "closed"
 
 
+DISPATCHER_STATUSES = (
+    RequestStatus.NEW,
+    RequestStatus.IN_PROGRESS,
+    RequestStatus.CLOSED,
+)
+
+
 def enum_type(enum: type[Enum], name: str) -> SAEnum:
     return SAEnum(
         enum,

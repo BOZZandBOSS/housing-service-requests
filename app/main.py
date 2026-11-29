@@ -11,6 +11,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session, joinedload
 from starlette.datastructures import FormData, UploadFile
 
+from app.analytics import get_request_analytics
 from app.attachments import (
     MAX_ATTACHMENTS,
     AttachmentError,
@@ -34,6 +35,7 @@ from app.config import STATIC_DIR, Settings
 from app.database import get_db
 from app.map_addresses import MAP_ADDRESSES
 from app.models import (
+    DISPATCHER_STATUSES,
     Attachment,
     Executor,
     RequestHistory,
@@ -59,11 +61,6 @@ templates.env.globals["status_labels"] = {
 DB = Annotated[Session, Depends(get_db)]
 # Номера заявок и вложений должны помещаться в положительный INTEGER PostgreSQL.
 RequestID = Annotated[int, PathParameter(ge=1, le=2147483647)]
-DISPATCHER_STATUSES = (
-    RequestStatus.NEW,
-    RequestStatus.IN_PROGRESS,
-    RequestStatus.CLOSED,
-)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -471,6 +468,23 @@ def dispatcher(request: Request, db: DB, status: str = ""):
             "service_requests": service_requests,
             "selected_status": status,
             "status_options": DISPATCHER_STATUSES,
+        },
+    )
+
+
+@app.get("/dispatcher/analytics", response_class=HTMLResponse)
+def dispatcher_analytics(request: Request, db: DB):
+    session = get_session(request, db)
+    user = require_role(session, Role.DISPATCHER)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="dispatcher_analytics.html",
+        context={
+            "user": user,
+            "csrf_token": session.csrf_token,
+            "analytics": get_request_analytics(db, utc_now()),
         },
     )
 
