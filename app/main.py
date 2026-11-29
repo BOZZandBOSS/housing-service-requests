@@ -32,6 +32,7 @@ from app.auth import (
 )
 from app.config import STATIC_DIR, Settings
 from app.database import get_db
+from app.map_addresses import MAP_ADDRESSES
 from app.models import (
     Attachment,
     Executor,
@@ -48,6 +49,7 @@ app = FastAPI(title=settings.app_name, debug=settings.app_debug)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 templates.env.globals["max_attachments"] = MAX_ATTACHMENTS
+templates.env.globals["map_addresses"] = MAP_ADDRESSES
 templates.env.globals["status_labels"] = {
     RequestStatus.DRAFT: "Черновик",
     RequestStatus.NEW: "Новая",
@@ -178,14 +180,20 @@ def new_request(request: Request, db: DB):
             "csrf_token": session.csrf_token,
             "location": "",
             "description": "",
+            "map_address_id": "",
             "errors": {},
         },
     )
 
 
-def draft_form_errors(location: str, description: str) -> dict[str, str]:
+def draft_form_errors(
+    location: str, description: str, map_address_id: str
+) -> dict[str, str]:
     errors = {}
-    if not location:
+    has_map_address = map_address_id in MAP_ADDRESSES
+    if map_address_id and not has_map_address:
+        errors["map_address_id"] = "Выберите адрес из списка или введите его вручную."
+    if not location and not has_map_address:
         errors["location"] = "Укажите местоположение."
     elif "\x00" in location:
         errors["location"] = "Местоположение не должно содержать нулевой символ."
@@ -200,6 +208,16 @@ def draft_form_errors(location: str, description: str) -> dict[str, str]:
     return errors
 
 
+def map_address_values(map_address_id: str) -> dict[str, str | float | None]:
+    selected = MAP_ADDRESSES.get(map_address_id)
+    return {
+        "map_address_id": map_address_id if selected else None,
+        "map_address": selected.address if selected else None,
+        "latitude": selected.latitude if selected else None,
+        "longitude": selected.longitude if selected else None,
+    }
+
+
 @app.post("/resident/requests")
 def create_request(
     request: Request,
@@ -207,6 +225,7 @@ def create_request(
     csrf_token: Annotated[str, Form()] = "",
     location: Annotated[str, Form()] = "",
     description: Annotated[str, Form()] = "",
+    map_address_id: Annotated[str, Form()] = "",
 ):
     session = get_session(request, db)
     user = require_role(session, Role.RESIDENT)
@@ -215,7 +234,7 @@ def create_request(
     check_csrf(session, csrf_token)
     clean_location = location.strip()
     clean_description = description.strip()
-    errors = draft_form_errors(clean_location, clean_description)
+    errors = draft_form_errors(clean_location, clean_description, map_address_id)
     if errors:
         return templates.TemplateResponse(
             request=request,
@@ -225,6 +244,7 @@ def create_request(
                 "csrf_token": session.csrf_token,
                 "location": location,
                 "description": description,
+                "map_address_id": map_address_id,
                 "errors": errors,
             },
             status_code=422,
@@ -234,6 +254,7 @@ def create_request(
         status=RequestStatus.DRAFT,
         location=clean_location,
         description=clean_description,
+        **map_address_values(map_address_id),
     )
     db.add(service_request)
     db.commit()
@@ -326,6 +347,7 @@ def edit_request_page(request: Request, request_id: RequestID, db: DB):
             "edit_id": service_request.id,
             "location": service_request.location,
             "description": service_request.description,
+            "map_address_id": service_request.map_address_id,
             "errors": {},
         },
     )
@@ -339,6 +361,7 @@ def edit_request(
     csrf_token: Annotated[str, Form()] = "",
     location: Annotated[str, Form()] = "",
     description: Annotated[str, Form()] = "",
+    map_address_id: Annotated[str, Form()] = "",
 ):
     session = get_session(request, db)
     user = require_role(session, Role.RESIDENT)
@@ -348,7 +371,7 @@ def edit_request(
     service_request = get_own_draft(db, request_id, user.id)
     clean_location = location.strip()
     clean_description = description.strip()
-    errors = draft_form_errors(clean_location, clean_description)
+    errors = draft_form_errors(clean_location, clean_description, map_address_id)
     if errors:
         return templates.TemplateResponse(
             request=request,
@@ -359,6 +382,7 @@ def edit_request(
                 "edit_id": service_request.id,
                 "location": location,
                 "description": description,
+                "map_address_id": map_address_id,
                 "errors": errors,
             },
             status_code=422,
@@ -375,6 +399,7 @@ def edit_request(
             location=clean_location,
             description=clean_description,
             updated_at=utc_now(),
+            **map_address_values(map_address_id),
         )
     )
     if result.rowcount != 1:

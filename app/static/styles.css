@@ -538,6 +538,32 @@ input {
     color: var(--color-error);
 }
 
+#address-map-panel summary {
+    color: var(--color-blue);
+    cursor: pointer;
+}
+
+#address-map {
+    height: 320px;
+    margin-top: 8px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+}
+
+#address-map .selected-map-marker {
+    filter: hue-rotate(280deg) saturate(1.7);
+}
+
+#address-map .leaflet-popup-content .draft-button {
+    padding: 6px 9px;
+    font-size: 13px;
+    white-space: normal;
+}
+
+#address-map-message:not(:empty) {
+    margin-top: 8px;
+}
+
 .draft-page .draft-details dd {
     margin: 8px 0 24px;
 }

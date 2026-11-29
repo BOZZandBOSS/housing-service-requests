@@ -2,6 +2,12 @@
 
 {% block title %}{% if edit_id %}Редактировать черновик{% else %}Создать черновик{% endif %} — Жилищная служба{% endblock %}
 
+{% block head %}
+<link rel="stylesheet" href="{{ url_for('static', path='/vendor/leaflet/leaflet.css') }}">
+<script defer src="{{ url_for('static', path='/vendor/leaflet/leaflet.js') }}"></script>
+<script defer src="{{ url_for('static', path='/request-map.js') }}"></script>
+{% endblock %}
+
 {% block content %}
 <div class="draft-page">
     <header class="draft-header">
@@ -20,9 +26,26 @@
         <form class="draft-form" method="post" action="/resident/requests{% if edit_id %}/{{ edit_id }}/edit{% endif %}" aria-describedby="draft-help">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <div class="draft-field">
+                <label for="map-address">Адрес дома в Санкт-Петербурге</label>
+                <select id="map-address" name="map_address_id"{% if errors.get('map_address_id') %} aria-invalid="true" aria-describedby="map-address-error"{% endif %}>
+                    <option value="">Ввести вручную</option>
+                    {% for address_id, place in map_addresses.items() %}
+                    <option value="{{ address_id }}" data-latitude="{{ place.latitude }}" data-longitude="{{ place.longitude }}"{% if address_id == map_address_id %} selected{% endif %}>{{ place.street_address }}</option>
+                    {% endfor %}
+                </select>
+                {% if errors.get('map_address_id') %}
+                <p class="draft-error" id="map-address-error" role="alert">{{ errors.map_address_id }}</p>
+                {% endif %}
+                <details id="address-map-panel" hidden>
+                    <summary>Выбрать на карте</summary>
+                    <div id="address-map" role="region" aria-label="Карта домов на Пулковской улице"></div>
+                    <p class="draft-hint" id="address-map-message" role="status"></p>
+                </details>
+            </div>
+            <div class="draft-field">
                 <label for="location">Местоположение</label>
-                <p class="draft-hint" id="location-hint">Укажите подъезд, этаж, квартиру или другое место. До 255 символов.</p>
-                <input type="text" id="location" name="location" value="{{ location }}" required maxlength="255" aria-describedby="location-hint{% if errors.get('location') %} location-error{% endif %}"{% if errors.get('location') %} aria-invalid="true"{% endif %}>
+                <p class="draft-hint" id="location-hint">Если дом не выбран, введите адрес. Здесь же можно указать подъезд, этаж и другие детали. До 255 символов.</p>
+                <input type="text" id="location" name="location" value="{{ location }}"{% if not map_address_id or map_address_id not in map_addresses %} required{% endif %} maxlength="255" aria-describedby="location-hint{% if errors.get('location') %} location-error{% endif %}"{% if errors.get('location') %} aria-invalid="true"{% endif %}>
                 {% if errors.get('location') %}
                 <p class="draft-error" id="location-error" role="alert">{{ errors.location }}</p>
                 {% endif %}

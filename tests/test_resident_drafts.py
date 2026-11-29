@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 from app.auth import create_session, digest
 from app.database import get_db
 from app.main import app
+from app.map_addresses import MAP_ADDRESSES
 from app.models import (
     AuthSession,
     Base,
@@ -131,6 +132,130 @@ def test_create_persists_trimmed_draft_and_ignores_privileged_fields(client):
     assert "Подъезд 1" in detail.text and "Течёт труба" in detail.text
     assert csrf(detail) == token
     assert detail.context["service_request"].resident_id == 1
+
+
+def test_map_address_is_resolved_on_server_and_seen_by_both_roles(client):
+    c, factory = client
+    token = sign_in(c, factory)
+    first_id, second_id = list(MAP_ADDRESSES)[:2]
+    first, second = MAP_ADDRESSES[first_id], MAP_ADDRESSES[second_id]
+    created = c.post(
+        "/resident/requests",
+        data={
+            "csrf_token": token,
+            "description": "Течёт труба",
+            "map_address_id": first_id,
+            "map_address": "Подменённый адрес",
+            "latitude": "10",
+            "longitude": "20",
+        },
+        follow_redirects=False,
+    )
+    assert created.status_code == 303
+    url = created.headers["location"]
+    request_id = int(url.rsplit("/", 1)[1])
+    with factory() as db:
+        saved = db.get(ServiceRequest, request_id)
+        assert saved.location == ""
+        assert saved.map_address_id == first_id
+        assert saved.map_address == first.address
+        assert (saved.latitude, saved.longitude) == (first.latitude, first.longitude)
+    assert first.address in c.get(url).text
+    form = c.get(f"{url}/edit")
+    assert form.context["map_address_id"] == first_id
+    assert (
+        f'value="{first_id}" data-latitude="{first.latitude}" '
+        f'data-longitude="{first.longitude}" selected' in form.text
+    )
+
+    updated = c.post(
+        f"{url}/edit",
+        data={
+            "csrf_token": token,
+            "description": "Течёт труба",
+            "location": "  Подъезд 1, этаж 3  ",
+            "map_address_id": second_id,
+        },
+        follow_redirects=False,
+    )
+    assert updated.status_code == 303
+    with factory() as db:
+        saved = db.get(ServiceRequest, request_id)
+        assert saved.map_address_id == second_id
+        assert saved.map_address == second.address
+        assert (saved.latitude, saved.longitude) == (second.latitude, second.longitude)
+    display = f"{second.address}, Подъезд 1, этаж 3"
+    assert display in c.get(url).text
+    assert display in c.get("/resident").text
+    assert c.post(f"{url}/submit", data={"csrf_token": token}).status_code == 200
+    sign_in(c, factory, 3)
+    assert display in c.get(f"/dispatcher/requests/{request_id}").text
+    assert display in c.get("/dispatcher").text
+
+
+def test_edit_preserves_selection_on_validation_error_and_allows_manual_address(
+    client, draft_id
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    url = f"/resident/requests/{draft_id}/edit"
+    address_id = next(iter(MAP_ADDRESSES))
+    data = {
+        "csrf_token": token,
+        "description": "Течёт труба",
+        "location": "Подъезд 3",
+        "map_address_id": address_id,
+    }
+    legacy_form = c.get(url)
+    assert legacy_form.context["location"] == "Подъезд 1"
+    assert legacy_form.context["map_address_id"] is None
+    invalid = c.post(url, data={**data, "description": ""})
+    assert invalid.status_code == 422
+    assert invalid.context["map_address_id"] == address_id
+    assert re.search(rf'<option value="{address_id}"[^>]+ selected>', invalid.text)
+    assert c.post(url, data=data, follow_redirects=False).status_code == 303
+
+    manual = "Санкт-Петербург, другой дом, подъезд 3"
+    updated = c.post(
+        url,
+        data={**data, "location": manual, "map_address_id": ""},
+        follow_redirects=False,
+    )
+    assert updated.status_code == 303
+    assert manual in c.get(updated.headers["location"]).text
+    with factory() as db:
+        saved = db.get(ServiceRequest, draft_id)
+        assert saved.location == manual
+        assert saved.map_address_id is None and saved.map_address is None
+        assert saved.latitude is None and saved.longitude is None
+
+
+@pytest.mark.parametrize("marker_id", ["unknown", "\x00", "x" * 5000])
+def test_invalid_map_marker_does_not_create_or_change_request(
+    client, draft_id, marker_id
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    before = draft_snapshot(factory, draft_id)
+    for url in ("/resident/requests", f"/resident/requests/{draft_id}/edit"):
+        invalid = c.post(
+            url,
+            data={
+                "csrf_token": token,
+                "description": "Течёт труба",
+                "location": "Подменённое место",
+                "map_address_id": marker_id,
+            },
+        )
+        assert invalid.status_code == 422
+        assert invalid.context["errors"].keys() == {"map_address_id"}
+        assert "map-address-error" in invalid.text
+    assert draft_count(factory) == 1
+    assert draft_snapshot(factory, draft_id) == before
+    with factory() as db:
+        saved = db.get(ServiceRequest, draft_id)
+        assert saved.map_address_id is None and saved.map_address is None
+        assert saved.latitude is None and saved.longitude is None
 
 
 def test_empty_list_and_form_get_do_not_create_requests(client):
@@ -568,7 +693,7 @@ def test_submit_between_edit_read_and_save_prevents_text_changes(
     with TestClient(app) as other:
         other_token = sign_in(other, factory)
 
-        def submit_before_validation(location, description):
+        def submit_before_validation(location, description, map_address_id):
             assert (
                 other.post(
                     f"{url}/submit", data={"csrf_token": other_token}

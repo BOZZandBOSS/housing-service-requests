@@ -22,7 +22,7 @@
         <ul class="draft-list">
             {% for item in service_requests %}
             <li>
-                <a href="/resident/requests/{{ item.id }}">{% if item.status.value == 'draft' %}Черновик{% else %}Заявка{% endif %} № {{ item.id }} — {{ item.location }}</a>
+                <a href="/resident/requests/{{ item.id }}">{% if item.status.value == 'draft' %}Черновик{% else %}Заявка{% endif %} № {{ item.id }} — {{ item.display_location }}</a>
                 <span class="draft-status">{{ status_labels[item.status] }}</span>
             </li>
             {% endfor %}

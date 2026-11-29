@@ -8,6 +8,11 @@ from starlette.requests import Request
 from app.main import app, templates
 from app.models import RequestStatus, Role, ServiceRequest, User
 
+MAP_SCRIPTS = [
+    "http://testserver/static/vendor/leaflet/leaflet.js",
+    "http://testserver/static/request-map.js",
+]
+
 
 class Page(HTMLParser):
     def __init__(self, html):
@@ -85,14 +90,19 @@ def test_draft_pages_account_logout_and_local_styles(
     assert page.find("a", href="/")
     assert "Логин: resident<test> · Роль: житель" in "".join(page.text)
     assert not page.find("test")
-    assert not page.find("script")
+    scripts = MAP_SCRIPTS if name == "request_form.html" else []
+    assert [script.get("src") for script in page.find("script")] == scripts
     stylesheets = page.find("link", rel="stylesheet")
-    assert len(stylesheets) == 1
+    expected_styles = ["http://testserver/static/styles.css"]
+    if name == "request_form.html":
+        expected_styles.append("http://testserver/static/vendor/leaflet/leaflet.css")
+    assert [stylesheet["href"] for stylesheet in stylesheets] == expected_styles
     with TestClient(app) as client:
-        response = client.get(stylesheets[0]["href"])
-    assert response.status_code == 200
-    assert response.headers["content-type"].startswith("text/css")
-    assert response.content
+        for href in expected_styles:
+            response = client.get(href)
+            assert response.status_code == 200
+            assert response.headers["content-type"].startswith("text/css")
+            assert response.content
 
 
 def test_empty_list_links_to_creation():
@@ -149,7 +159,7 @@ def test_invalid_form_retains_values_and_connects_escaped_errors():
     assert response.status_code == 422
     assert page.find("input", name="location")[0]["value"] == location
     assert description in "".join(page.text)
-    assert not page.find("script")
+    assert [script.get("src") for script in page.find("script")] == MAP_SCRIPTS
     assert len(page.find("textarea")) == 1
     for name, error in errors.items():
         field = page.find("input" if name == "location" else "textarea", name=name)[0]
@@ -214,6 +224,6 @@ def test_edit_form_has_current_values_save_and_cancel(draft):
     assert draft.description in "".join(page.text)
     assert "Сохранить изменения" in page.text
     assert "Редактировать черновик № 42" in "".join(page.text)
-    assert not page.find("script")
+    assert [script.get("src") for script in page.find("script")] == MAP_SCRIPTS
     assert len(page.find("textarea")) == 1
     assert page.find("input", name="csrf_token", value="test-token")

@@ -80,7 +80,16 @@ class ServiceRequest(Base):
     __tablename__ = "service_requests"
     __table_args__ = (
         CheckConstraint(
-            "length(trim(location)) > 0", name="ck_service_requests_location_nonempty"
+            """
+            (map_address_id IS NULL AND map_address IS NULL
+                AND latitude IS NULL AND longitude IS NULL
+                AND length(trim(location)) > 0)
+            OR
+            (map_address_id IS NOT NULL AND map_address IS NOT NULL
+                AND latitude IS NOT NULL AND longitude IS NOT NULL
+                AND length(trim(map_address)) > 0)
+            """,
+            name="ck_service_requests_location",
         ),
         CheckConstraint(
             "length(trim(description)) > 0",
@@ -96,6 +105,10 @@ class ServiceRequest(Base):
         ForeignKey("executors.id", ondelete="RESTRICT"), index=True
     )
     location: Mapped[str] = mapped_column(String(255), nullable=False)
+    map_address_id: Mapped[str | None] = mapped_column(String(40))
+    map_address: Mapped[str | None] = mapped_column(String(255))
+    latitude: Mapped[float | None] = mapped_column()
+    longitude: Mapped[float | None] = mapped_column()
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[RequestStatus] = mapped_column(
         enum_type(RequestStatus, "request_status"),
@@ -125,6 +138,10 @@ class ServiceRequest(Base):
     attachments: Mapped[list["Attachment"]] = relationship(
         order_by="Attachment.id", passive_deletes="all"
     )
+
+    @property
+    def display_location(self) -> str:
+        return ", ".join(part for part in (self.map_address, self.location) if part)
 
 
 class Attachment(Base):
