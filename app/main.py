@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi import Path as PathParameter
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -63,6 +64,23 @@ templates.env.globals["status_labels"] = {
 DB = Annotated[Session, Depends(get_db)]
 # Номера заявок и вложений должны помещаться в положительный INTEGER PostgreSQL.
 RequestID = Annotated[int, PathParameter(ge=1, le=2147483647)]
+
+
+@app.exception_handler(HTTPException)
+async def show_http_error(request: Request, exc: HTTPException) -> Response:
+    accepted = request.headers.get("accept", "").split(",")
+    if "text/html" in (value.strip() for value in accepted):
+        response = templates.TemplateResponse(
+            request=request,
+            name="error.html",
+            context={"message": exc.detail},
+            status_code=exc.status_code,
+            headers=exc.headers,
+        )
+    else:
+        response = await http_exception_handler(request, exc)
+    response.headers.add_vary_header("Accept")
+    return response
 
 
 @app.get("/", response_class=HTMLResponse)

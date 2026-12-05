@@ -85,6 +85,20 @@ def requests(client):
     return [1, 2, 3, 4]
 
 
+def test_browser_receives_a_readable_error_page(client):
+    c, factory = client
+    sign_in(c, factory, user_id=1)
+    response = c.get(
+        "/dispatcher", headers={"Accept": "text/html,application/xhtml+xml"}
+    )
+    assert response.status_code == 403
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["vary"] == "Accept"
+    assert "<h1>Доступ запрещён</h1>" in response.text
+    assert '<a href="/">На главную</a>' in response.text
+    assert c.get("/dispatcher").json() == {"detail": "Доступ запрещён"}
+
+
 def test_list_all_residents_sent_only_order_and_safe_content(client, requests):
     c, factory = client
     sign_in(c, factory)
