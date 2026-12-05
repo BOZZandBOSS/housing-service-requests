@@ -17,6 +17,91 @@ FastAPI обрабатывает их, Jinja2 формирует HTML по ша�
 `--reload` перезапускает сервер после изменений Python-кода и предназначен
 для локальной разработки.
 
+## Подготовка запуска на VPS
+
+На VPS FastAPI запускается из окружения, собранного uv по `uv.lock`.
+PostgreSQL 17 работает в Docker Compose, Ollama — как служба Linux.
+Приложение обращается к PostgreSQL и Ollama по локальным адресам VPS.
+Для небольшого показа с `qwen3:4b-instruct` ориентир для выбора тарифа —
+Ubuntu 24.04 LTS, 4 vCPU, 8 ГБ ОЗУ и SSD от 40 ГБ. Задержку ответа
+Ollama и запас места для вложений проверяют на выбранном сервере.
+
+### Первый запуск
+
+Установите [uv](https://docs.astral.sh/uv/getting-started/installation/),
+[Docker Engine с Compose](https://docs.docker.com/engine/install/ubuntu/)
+и [Ollama для Linux](https://docs.ollama.com/linux).
+
+В примере проект находится в `/opt/housing-service-requests`,
+а сервис запускается от отдельного пользователя `housing`.
+Настройте ему чтение кода и `.env` и запись в отдельный каталог
+вложений, например `/var/lib/housing-service-requests/uploads`.
+Укажите этот путь в `ATTACHMENTS_DIR`. Задайте отдельные пароли
+для БД и демо-аккаунтов в серверном `.env`.
+
+Для автозапуска БД после перезагрузки задайте `restart: unless-stopped`
+для сервиса `db` в дополнительном файле `compose.vps.yaml`:
+
+```yaml
+services:
+  db:
+    restart: unless-stopped
+```
+
+Из корня проекта выполните:
+
+```bash
+uv sync --locked --no-dev
+docker compose -f compose.yaml -f compose.vps.yaml config --quiet
+docker compose -f compose.yaml -f compose.vps.yaml up -d --wait db
+uv run --no-sync alembic upgrade head
+uv run --no-sync python -m app.seed_demo
+uv run --no-sync python -m app.seed_executors
+```
+
+Включите автозапуск Docker и Ollama. Загрузите модель командой
+`ollama pull qwen3:4b-instruct` и убедитесь, что `ollama list` её показывает.
+
+### Автозапуск FastAPI
+
+Пример файла `/etc/systemd/system/housing-service-requests.service`.
+Путь в `ExecStart` указывает на Uvicorn из подготовленного окружения.
+
+```ini
+[Unit]
+Description=Housing service requests
+Wants=network-online.target docker.service ollama.service
+After=network-online.target docker.service ollama.service
+
+[Service]
+User=housing
+WorkingDirectory=/opt/housing-service-requests
+ExecStart=/opt/housing-service-requests/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Если путь или пользователь отличаются, подставьте фактические значения.
+Загрузите настройки и запустите службу:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now housing-service-requests.service
+curl -fsS http://127.0.0.1:8000/login -o /dev/null
+```
+
+Для доступа по внешней ссылке настройте HTTPS-прокси на
+`127.0.0.1:8000` и задайте `SESSION_COOKIE_SECURE=true` в `.env`.
+Прокси должен пропускать запросы с видео до 30 МБ и полями формы.
+После изменения `.env` перезапустите службу. База, Ollama и Uvicorn
+доступны на локальных портах VPS, браузер подключается через HTTPS-прокси.
+
+При обновлении запускайте синхронизацию зависимостей и миграции до
+перезапуска службы. Том PostgreSQL и каталог вложений сохраняйте между
+обновлениями приложения.
+
 ## Настройки
 
 Приложение читает `.env` из корня проекта независимо от каталога запуска.
