@@ -1,13 +1,13 @@
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi import Path as PathParameter
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import select, update
+from sqlalchemy import case, or_, select, update
 from sqlalchemy.orm import Session, joinedload
 from starlette.datastructures import FormData, UploadFile
 
@@ -36,6 +36,7 @@ from app.database import get_db
 from app.map_addresses import MAP_ADDRESSES
 from app.models import (
     DISPATCHER_STATUSES,
+    AICheckStatus,
     Attachment,
     Executor,
     RequestHistory,
@@ -45,6 +46,7 @@ from app.models import (
     User,
     utc_now,
 )
+from app.ollama import OllamaError, review_request
 
 settings = Settings()
 app = FastAPI(title=settings.app_name, debug=settings.app_debug)
@@ -312,6 +314,7 @@ def resident_detail_response(
     service_request,
     *,
     attachment_error=None,
+    submission_error=None,
     status_code=200,
 ):
     return templates.TemplateResponse(
@@ -323,6 +326,7 @@ def resident_detail_response(
             "service_request": service_request,
             "history": request_history(db, service_request.id),
             "attachment_error": attachment_error,
+            "submission_error": submission_error,
         },
         status_code=status_code,
     )
@@ -384,7 +388,16 @@ def edit_request(
             },
             status_code=422,
         )
-    # Повторно проверяем draft в UPDATE: отправка могла произойти после чтения формы.
+    address_values = map_address_values(map_address_id)
+    text_changed = or_(
+        ServiceRequest.location != clean_location,
+        ServiceRequest.description != clean_description,
+        ServiceRequest.map_address_id.is_distinct_from(
+            address_values["map_address_id"]
+        ),
+        ServiceRequest.map_address.is_distinct_from(address_values["map_address"]),
+    )
+    # Проверяем статус и сравниваем текст с БД в том же UPDATE.
     result = db.execute(
         update(ServiceRequest)
         .where(
@@ -395,8 +408,16 @@ def edit_request(
         .values(
             location=clean_location,
             description=clean_description,
+            text_revision=case(
+                (text_changed, ServiceRequest.text_revision + 1),
+                else_=ServiceRequest.text_revision,
+            ),
+            ai_check_status=case(
+                (text_changed, None), else_=ServiceRequest.ai_check_status
+            ),
+            ai_questions=case((text_changed, None), else_=ServiceRequest.ai_questions),
             updated_at=utc_now(),
-            **map_address_values(map_address_id),
+            **address_values,
         )
     )
     if result.rowcount != 1:
@@ -405,8 +426,8 @@ def edit_request(
     return RedirectResponse(f"/resident/requests/{service_request.id}", status_code=303)
 
 
-@app.post("/resident/requests/{request_id}/submit")
-def submit_request(
+@app.post("/resident/requests/{request_id}/check-ai")
+def check_draft_ai(
     request: Request,
     request_id: RequestID,
     db: DB,
@@ -417,7 +438,70 @@ def submit_request(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     check_csrf(session, csrf_token)
+    resident_id = user.id
+    draft = get_own_draft(db, request_id, resident_id)
+    redirect = RedirectResponse(f"/resident/requests/{request_id}", status_code=303)
+    previous_status = draft.ai_check_status
+    if previous_status in (AICheckStatus.READY, AICheckStatus.NEEDS_DETAILS):
+        return redirect
+    revision = draft.text_revision
+    address, location, description = (
+        draft.map_address,
+        draft.location,
+        draft.description,
+    )
+    # Освобождаем подключение к БД перед ожиданием модели.
+    db.rollback()
+
+    try:
+        review = review_request(
+            settings, address=address, location=location, description=description
+        )
+    except OllamaError:
+        status, questions = AICheckStatus.UNAVAILABLE, None
+    else:
+        status = (
+            AICheckStatus.READY if review.enough_info else AICheckStatus.NEEDS_DETAILS
+        )
+        questions = review.questions
+
+    # Поздний ответ не меняет другой текст и не затирает уже сохранённую проверку.
+    db.execute(
+        update(ServiceRequest)
+        .where(
+            ServiceRequest.id == request_id,
+            ServiceRequest.resident_id == resident_id,
+            ServiceRequest.status == RequestStatus.DRAFT,
+            ServiceRequest.text_revision == revision,
+            ServiceRequest.ai_check_status == previous_status,
+        )
+        .values(
+            ai_check_status=status,
+            ai_questions=questions,
+            updated_at=ServiceRequest.updated_at,
+        )
+    )
+    db.commit()
+    return redirect
+
+
+@app.post("/resident/requests/{request_id}/submit")
+def submit_request(
+    request: Request,
+    request_id: RequestID,
+    db: DB,
+    csrf_token: Annotated[str, Form()] = "",
+    mode: Annotated[Literal["checked", "manual"], Form()] = "checked",
+):
+    session = get_session(request, db)
+    user = require_role(session, Role.RESIDENT)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    check_csrf(session, csrf_token)
     submitted_at = utc_now()
+    required_check = (
+        AICheckStatus.UNAVAILABLE if mode == "manual" else AICheckStatus.READY
+    )
     # Условный UPDATE допускает только одну отправку, в том числе параллельную.
     result = db.execute(
         update(ServiceRequest)
@@ -425,6 +509,7 @@ def submit_request(
             ServiceRequest.id == request_id,
             ServiceRequest.resident_id == user.id,
             ServiceRequest.status == RequestStatus.DRAFT,
+            ServiceRequest.ai_check_status == required_check,
         )
         .values(status=RequestStatus.NEW, updated_at=submitted_at)
     )
@@ -440,8 +525,17 @@ def submit_request(
         )
         db.commit()
     else:
-        # Повторная отправка своей заявки возвращает в карточку без новой истории.
-        get_own_request(db, request_id, user.id)
+        service_request = get_own_request(db, request_id, user.id)
+        if service_request.status == RequestStatus.DRAFT:
+            return resident_detail_response(
+                request,
+                db,
+                session,
+                user,
+                service_request,
+                submission_error="Проверьте заявку и выберите способ отправки.",
+                status_code=409,
+            )
     return RedirectResponse(f"/resident/requests/{request_id}", status_code=303)
 
 

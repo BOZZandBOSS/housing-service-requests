@@ -376,7 +376,7 @@ def test_assignment_and_history_roll_back_together(client, monkeypatch, failure_
     )
 
 
-def test_real_login_create_submit_assign_and_read_after_login(client):
+def test_real_login_create_submit_assign_and_read_after_login(client, approve_ai):
     c, factory = client
 
     def login_as(name):
@@ -406,6 +406,7 @@ def test_real_login_create_submit_assign_and_read_after_login(client):
         follow_redirects=False,
     )
     request_id = int(created.headers["location"].rsplit("/", 1)[1])
+    approve_ai(c, request_id, csrf)
     assert (
         c.post(
             f"/resident/requests/{request_id}/submit", data={"csrf_token": csrf}

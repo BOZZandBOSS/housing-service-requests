@@ -183,10 +183,10 @@ def test_detail_renders_model_content_safely_with_creation_time(draft):
     assert page.find("a", href="/resident")
     assert "Ещё не передан диспетчеру" in text
     assert page.find("a", href="/resident/requests/42/edit")
-    assert page.find("form", method="post", action="/resident/requests/42/submit")
-    assert "Отправить диспетчеру" in page.text
+    assert page.find("form", method="post", action="/resident/requests/42/check-ai")
+    assert not page.find("form", method="post", action="/resident/requests/42/submit")
+    assert "Проверить с ИИ" in page.text
     assert "История пока пуста." in text
-    assert "После отправки редактирование недоступно" in text
 
 
 @pytest.mark.parametrize(

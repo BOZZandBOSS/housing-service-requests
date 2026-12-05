@@ -327,7 +327,9 @@ def test_analytics_statuses_history_average_and_moscow_boundaries(client, monkey
     assert "Адрес жителя" not in page.text and "Текст заявки" not in page.text
 
 
-def test_analytics_updates_after_dispatcher_closes_request(client, monkeypatch):
+def test_analytics_updates_after_dispatcher_closes_request(
+    client, monkeypatch, approve_ai
+):
     c, factory = client
     with factory.begin() as db:
         executor = Executor(name="Дежурный")
@@ -340,6 +342,7 @@ def test_analytics_updates_after_dispatcher_closes_request(client, monkeypatch):
     monkeypatch.setattr("app.main.utc_now", lambda: sent)
     sign_in(c, factory, user_id=1)
     resident_csrf = c.get("/resident").context["csrf_token"]
+    approve_ai(c, request_id, resident_csrf)
     assert (
         c.post(
             f"/resident/requests/{request_id}/submit",
@@ -455,7 +458,9 @@ def test_history_sorted_scoped_escaped_and_views_do_not_write(client, requests):
         assert len(db.scalars(select(RequestHistory)).all()) == 4
 
 
-def test_real_login_submission_visible_to_dispatcher_after_new_login(client):
+def test_real_login_submission_visible_to_dispatcher_after_new_login(
+    client, approve_ai
+):
     c, factory = client
 
     def login_as(name):
@@ -485,6 +490,7 @@ def test_real_login_submission_visible_to_dispatcher_after_new_login(client):
     assert "Отправленных заявок пока нет." in c.get("/dispatcher").text
     assert c.get(f"/dispatcher/requests/{request_id}").status_code == 404
     token = login_as("alice")
+    approve_ai(c, request_id, token)
     assert (
         c.post(
             f"/resident/requests/{request_id}/submit",

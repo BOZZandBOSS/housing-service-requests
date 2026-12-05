@@ -21,7 +21,6 @@
         <p class="draft-status">{{ status_labels[service_request.status] }}</p>
         {% if service_request.status.value == 'draft' %}
         <p class="draft-note">Сохранён в вашем кабинете. Ещё не передан диспетчеру.</p>
-        <p class="draft-note" id="submit-help">Отправка передаст заявку диспетчеру. После отправки редактирование недоступно. Пока проверка ИИ не подключена, отправка выполняется вручную.</p>
         {% endif %}
         <dl class="draft-details">
             {% if is_dispatcher %}
@@ -109,6 +108,45 @@
             <div class="draft-actions"><button class="draft-button" type="submit">Закрыть заявку</button></div>
         </form>
         {% endif %}
+        {% if not is_dispatcher and service_request.status.value == 'draft' %}
+        {% set check_status = service_request.ai_check_status.value if service_request.ai_check_status else none %}
+        <h2>Проверка заявки</h2>
+        {% if submission_error %}<p class="draft-error" role="alert">{{ submission_error }}</p>{% endif %}
+        {% if check_status == 'needs_details' %}
+        <p class="draft-note">Дополните черновик, затем проверьте его ещё раз.</p>
+        <ul class="draft-attachments">
+            {% for question in service_request.ai_questions %}<li>{{ question }}</li>{% endfor %}
+        </ul>
+        {% elif check_status == 'ready' %}
+        <p class="draft-note">Данных достаточно для отправки.</p>
+        {% elif check_status == 'unavailable' %}
+        <p class="draft-note">Проверка ИИ не удалась. Повторите попытку или отправьте заявку без проверки.</p>
+        {% else %}
+        <p class="draft-note">Проверьте, хватает ли диспетчеру адреса и описания.</p>
+        {% endif %}
+        {% if check_status in ('ready', 'unavailable') %}
+        <p class="draft-note" id="submit-help">После отправки редактирование недоступно.</p>
+        {% endif %}
+        <div class="draft-actions">
+            <a class="draft-button" href="/resident/requests/{{ service_request.id }}/edit">Редактировать</a>
+            {% if check_status is none or check_status == 'unavailable' %}
+            <form method="post" action="/resident/requests/{{ service_request.id }}/check-ai">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="draft-button" type="submit">{% if check_status == 'unavailable' %}Повторить проверку{% else %}Проверить с ИИ{% endif %}</button>
+            </form>
+            {% endif %}
+            {% if check_status in ('ready', 'unavailable') %}
+            <form method="post" action="/resident/requests/{{ service_request.id }}/submit" aria-describedby="submit-help">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                {% if check_status == 'unavailable' %}
+                <button class="draft-button" type="submit" name="mode" value="manual">Отправить без проверки</button>
+                {% else %}
+                <button class="draft-button" type="submit">Отправить диспетчеру</button>
+                {% endif %}
+            </form>
+            {% endif %}
+        </div>
+        {% endif %}
         <h2>История заявки</h2>
         {% if history %}
         <ol class="draft-history">
@@ -124,13 +162,6 @@
         <p>История пока пуста.</p>
         {% endif %}
         <div class="draft-actions">
-            {% if service_request.status.value == 'draft' %}
-            <a class="draft-button" href="/resident/requests/{{ service_request.id }}/edit">Редактировать</a>
-            <form method="post" action="/resident/requests/{{ service_request.id }}/submit" aria-describedby="submit-help">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button class="draft-button" type="submit">Отправить диспетчеру</button>
-            </form>
-            {% endif %}
             <a href="/{% if is_dispatcher %}dispatcher{% else %}resident{% endif %}">К списку заявок</a>
         </div>
     </main>

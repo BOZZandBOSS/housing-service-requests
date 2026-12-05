@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 APP_DIR = Path(__file__).resolve().parent
@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     app_debug: bool = False
     session_cookie_secure: bool = False
     attachments_dir: Path = APP_DIR.parent / "uploads"
+    ollama_model: str = Field(default="qwen3:4b-instruct", min_length=1)
+    ollama_timeout: float = Field(default=30, gt=0, allow_inf_nan=False)
 
     @field_validator("app_name")
     @classmethod

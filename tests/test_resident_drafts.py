@@ -13,6 +13,7 @@ from app.database import get_db
 from app.main import app
 from app.map_addresses import MAP_ADDRESSES
 from app.models import (
+    AICheckStatus,
     AuthSession,
     Base,
     RequestHistory,
@@ -21,6 +22,7 @@ from app.models import (
     ServiceRequest,
     User,
 )
+from app.ollama import OllamaError, ReviewResult
 
 
 @pytest.fixture
@@ -134,7 +136,7 @@ def test_create_persists_trimmed_draft_and_ignores_privileged_fields(client):
     assert detail.context["service_request"].resident_id == 1
 
 
-def test_map_address_is_resolved_on_server_and_seen_by_both_roles(client):
+def test_map_address_is_resolved_on_server_and_seen_by_both_roles(client, approve_ai):
     c, factory = client
     token = sign_in(c, factory)
     first_id, second_id = list(MAP_ADDRESSES)[:2]
@@ -187,6 +189,7 @@ def test_map_address_is_resolved_on_server_and_seen_by_both_roles(client):
     display = f"{second.address}, Подъезд 1, этаж 3"
     assert display in c.get(url).text
     assert display in c.get("/resident").text
+    approve_ai(c, request_id, token)
     assert c.post(f"{url}/submit", data={"csrf_token": token}).status_code == 200
     sign_in(c, factory, 3)
     assert display in c.get(f"/dispatcher/requests/{request_id}").text
@@ -336,6 +339,7 @@ def test_all_routes_require_active_resident_session(client, draft_id, identity):
         ("GET", f"/resident/requests/{draft_id}/edit"),
         ("POST", f"/resident/requests/{draft_id}/edit"),
         ("POST", f"/resident/requests/{draft_id}/submit"),
+        ("POST", f"/resident/requests/{draft_id}/check-ai"),
     ]:
         response = c.request(
             method,
@@ -605,12 +609,15 @@ def test_edited_html_is_escaped_in_form_card_and_list(client, draft_id):
         assert row.location == location and row.description == description
 
 
-def test_submit_persists_status_and_history_and_prevents_editing(client, draft_id):
+def test_submit_persists_status_and_history_and_prevents_editing(
+    client, draft_id, approve_ai
+):
     c, factory = client
     token = sign_in(c, factory)
     before = draft_snapshot(factory, draft_id)
     url = f"/resident/requests/{draft_id}"
     assert "История пока пуста" in c.get(url).text
+    approve_ai(c, draft_id, token)
     response = c.post(
         f"{url}/submit",
         data={
@@ -666,11 +673,12 @@ def test_submit_persists_status_and_history_and_prevents_editing(client, draft_i
     "status", [RequestStatus.NEW, RequestStatus.IN_PROGRESS, RequestStatus.CLOSED]
 )
 def test_repeated_submit_does_not_duplicate_history_or_reset_status(
-    client, draft_id, status
+    client, draft_id, status, approve_ai
 ):
     c, factory = client
     token = sign_in(c, factory)
     url = f"/resident/requests/{draft_id}/submit"
+    approve_ai(c, draft_id, token)
     assert c.post(url, data={"csrf_token": token}).status_code == 200
     with factory.begin() as db:
         db.get(ServiceRequest, draft_id).status = status
@@ -684,10 +692,11 @@ def test_repeated_submit_does_not_duplicate_history_or_reset_status(
 
 
 def test_submit_between_edit_read_and_save_prevents_text_changes(
-    client, draft_id, monkeypatch
+    client, draft_id, monkeypatch, approve_ai
 ):
     c, factory = client
     token = sign_in(c, factory)
+    approve_ai(c, draft_id, token)
     before = draft_snapshot(factory, draft_id)
     url = f"/resident/requests/{draft_id}"
     with TestClient(app) as other:
@@ -739,12 +748,176 @@ def test_submit_rejects_foreign_missing_and_invalid_csrf(client, draft_id):
         assert db.scalar(select(func.count()).select_from(RequestHistory)) == 0
 
 
-@pytest.mark.parametrize("failure_point", ["before_insert", "after_insert"])
-def test_submit_rolls_back_status_and_history_on_write_failure(
-    client, draft_id, monkeypatch, failure_point
+def test_ai_questions_block_both_submit_modes_until_text_is_rechecked(
+    client, draft_id, monkeypatch
 ):
     c, factory = client
     token = sign_in(c, factory)
+    path = f"/resident/requests/{draft_id}"
+    data = {"csrf_token": token}
+    question = "На каком этаже <проверка>?"
+
+    def review(settings, *, address, location, description):
+        assert address is None and location == "Подъезд 1"
+        if description == "Течёт труба":
+            return ReviewResult(enough_info=False, questions=[question])
+        assert description == "Течёт труба на площадке третьего этажа"
+        return ReviewResult(enough_info=True, questions=[])
+
+    monkeypatch.setattr("app.main.review_request", review)
+    assert c.post(f"{path}/submit", data=data).status_code == 409
+    assert c.post(f"{path}/submit", data={**data, "mode": "manual"}).status_code == 409
+    page = c.post(f"{path}/check-ai", data=data)
+    assert escape(question) in page.text and question not in page.text
+    assert "Дополните черновик" in page.text and f"{path}/submit" not in page.text
+    assert c.post(f"{path}/submit", data=data).status_code == 409
+    assert c.post(f"{path}/submit", data={**data, "mode": "manual"}).status_code == 409
+    with factory() as db:
+        draft = db.get(ServiceRequest, draft_id)
+        assert draft.status == RequestStatus.DRAFT
+        assert draft.ai_check_status == AICheckStatus.NEEDS_DETAILS
+        assert draft.ai_questions == [question]
+        assert not draft.history
+
+    assert (
+        c.post(
+            f"{path}/edit",
+            data={
+                **data,
+                "location": "Подъезд 1",
+                "description": "Течёт труба на площадке третьего этажа",
+            },
+            follow_redirects=False,
+        ).status_code
+        == 303
+    )
+    assert "Данных достаточно" in c.post(f"{path}/check-ai", data=data).text
+    assert c.post(f"{path}/submit", data={**data, "mode": "manual"}).status_code == 409
+    assert (
+        c.post(f"{path}/submit", data=data).context["service_request"].status
+        == RequestStatus.NEW
+    )
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_ai_failure_allows_explicit_manual_submission_or_retry(
+    client, draft_id, monkeypatch, retry
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    path = f"/resident/requests/{draft_id}"
+    data = {"csrf_token": token}
+    calls = 0
+
+    def fail_then_recover(settings, **details):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise OllamaError("provider details")
+        return ReviewResult(enough_info=True, questions=[])
+
+    monkeypatch.setattr("app.main.review_request", fail_then_recover)
+    page = c.post(f"{path}/check-ai", data=data)
+    assert "Проверка ИИ не удалась" in page.text
+    assert "Отправить без проверки" in page.text and "provider details" not in page.text
+    assert c.post(f"{path}/submit", data=data).status_code == 409
+    if retry:
+        assert "Данных достаточно" in c.post(f"{path}/check-ai", data=data).text
+        assert (
+            c.post(f"{path}/submit", data={**data, "mode": "manual"}).status_code == 409
+        )
+        assert c.post(f"{path}/submit", data=data).status_code == 200
+    else:
+        assert (
+            c.post(f"{path}/submit", data={**data, "mode": "manual"}).status_code == 200
+        )
+    with factory() as db:
+        draft = db.get(ServiceRequest, draft_id)
+        assert draft.status == RequestStatus.NEW
+        assert draft.ai_check_status == (
+            AICheckStatus.READY if retry else AICheckStatus.UNAVAILABLE
+        )
+        assert len(draft.history) == 1
+
+
+@pytest.mark.parametrize("changed_field", ["location", "description", "map_address_id"])
+def test_only_changed_text_invalidates_saved_review(
+    client, draft_id, approve_ai, changed_field
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    path = f"/resident/requests/{draft_id}"
+    data = {"csrf_token": token, "location": "Подъезд 1", "description": "Течёт труба"}
+    approve_ai(c, draft_id, token)
+    assert "Данных достаточно" in c.post(f"{path}/edit", data=data).text
+    new_value = (
+        next(iter(MAP_ADDRESSES))
+        if changed_field == "map_address_id"
+        else "Другие данные"
+    )
+    page = c.post(f"{path}/edit", data={**data, changed_field: new_value})
+    assert "Проверить с ИИ" in page.text and f"{path}/submit" not in page.text
+    assert c.post(f"{path}/submit", data={"csrf_token": token}).status_code == 409
+    with factory() as db:
+        draft = db.get(ServiceRequest, draft_id)
+        assert draft.text_revision == 1
+        assert draft.ai_check_status is None and draft.ai_questions is None
+
+
+def test_ai_ignores_late_result_even_if_text_returns_to_previous_value(
+    client, draft_id, monkeypatch
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    path = f"/resident/requests/{draft_id}"
+    with TestClient(app) as editor:
+        editor_token = sign_in(editor, factory)
+
+        def late_reply(settings, **details):
+            for description in ("Другой текст", "Течёт труба"):
+                assert (
+                    editor.post(
+                        f"{path}/edit",
+                        data={
+                            "csrf_token": editor_token,
+                            "location": "Подъезд 1",
+                            "description": description,
+                        },
+                        follow_redirects=False,
+                    ).status_code
+                    == 303
+                )
+            return ReviewResult(enough_info=True, questions=[])
+
+        monkeypatch.setattr("app.main.review_request", late_reply)
+        page = c.post(f"{path}/check-ai", data={"csrf_token": token})
+    assert "Проверить с ИИ" in page.text and f"{path}/submit" not in page.text
+    with factory() as db:
+        draft = db.get(ServiceRequest, draft_id)
+        assert draft.text_revision == 2
+        assert draft.ai_check_status is None and draft.description == "Течёт труба"
+
+
+def test_ai_check_rejects_foreign_draft_and_invalid_csrf(client, draft_id, monkeypatch):
+    c, factory = client
+    monkeypatch.setattr(
+        "app.main.review_request", lambda *args, **kwargs: pytest.fail("AI called")
+    )
+    path = f"/resident/requests/{draft_id}/check-ai"
+    other_token = sign_in(c, factory, 2)
+    assert c.post(path, data={"csrf_token": other_token}).status_code == 404
+    sign_in(c, factory)
+    assert c.post(path, data={"csrf_token": other_token}).status_code == 403
+    assert c.get(path).status_code == 405
+
+
+@pytest.mark.parametrize("failure_point", ["before_insert", "after_insert"])
+def test_submit_rolls_back_status_and_history_on_write_failure(
+    client, draft_id, monkeypatch, failure_point, approve_ai
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    approve_ai(c, draft_id, token)
     before = draft_snapshot(factory, draft_id)
     # Проверяем обработчик вместе с настоящей зависимостью get_db и её rollback.
     app.dependency_overrides.pop(get_db)

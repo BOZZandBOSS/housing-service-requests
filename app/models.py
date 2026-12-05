@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 from enum import Enum
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, String, Text, func
 from sqlalchemy import Enum as SAEnum
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -26,6 +26,12 @@ class RequestStatus(str, Enum):
     NEW = "new"
     IN_PROGRESS = "in_progress"
     CLOSED = "closed"
+
+
+class AICheckStatus(str, Enum):
+    READY = "ready"
+    NEEDS_DETAILS = "needs_details"
+    UNAVAILABLE = "unavailable"
 
 
 DISPATCHER_STATUSES = (
@@ -117,6 +123,11 @@ class ServiceRequest(Base):
     latitude: Mapped[float | None] = mapped_column()
     longitude: Mapped[float | None] = mapped_column()
     description: Mapped[str] = mapped_column(Text, nullable=False)
+    text_revision: Mapped[int] = mapped_column(default=0, server_default="0")
+    ai_check_status: Mapped[AICheckStatus | None] = mapped_column(
+        enum_type(AICheckStatus, "ai_check_status")
+    )
+    ai_questions: Mapped[list[str] | None] = mapped_column(JSON(none_as_null=True))
     status: Mapped[RequestStatus] = mapped_column(
         enum_type(RequestStatus, "request_status"),
         default=RequestStatus.DRAFT,

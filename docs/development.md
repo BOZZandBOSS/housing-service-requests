@@ -34,6 +34,8 @@ FastAPI обрабатывает их, Jinja2 формирует HTML по ша�
 | `POSTGRES_PASSWORD` | Свой непустой пароль БД |
 | `SESSION_COOKIE_SECURE` | `false` для локального HTTP, `true` для HTTPS |
 | `ATTACHMENTS_DIR` | Закрытый каталог вложений, по умолчанию `uploads/` в корне проекта |
+| `OLLAMA_MODEL` | Имя локальной модели из `ollama list`, `qwen3:4b-instruct` |
+| `OLLAMA_TIMEOUT` | Тайм-аут обращения к Ollama в секундах, `30` |
 | `DEMO_RESIDENT_PASSWORD` | Свой непустой пароль для создания жителя |
 | `DEMO_DISPATCHER_PASSWORD` | Свой непустой пароль для создания диспетчера |
 
@@ -149,6 +151,7 @@ app/
   seed_demo.py          # Создание демо-пользователей
   seed_executors.py     # Заполнение справочника исполнителей
   main.py               # Маршруты приложения
+  ollama.py             # Локальный вызов модели и проверка ответа
   templates/            # HTML-шаблоны
   static/               # Стили и карта
 migrations/             # Миграции и окружение Alembic

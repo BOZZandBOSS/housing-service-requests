@@ -88,7 +88,7 @@ def stored(setup):
     return keys
 
 
-def test_draft_attachment_access_and_download_after_submit(setup):
+def test_draft_attachment_access_and_download_after_submit(setup, approve_ai):
     client, csrf = sign_in(setup, "alice")
     response = upload(client, csrf, filename="../../лифт <Фото>.png")
     assert response.status_code == 303 and response.headers["location"] == REQUEST_PATH
@@ -134,6 +134,7 @@ def test_draft_attachment_access_and_download_after_submit(setup):
     client, csrf = sign_in(setup, "alice")
     assert upload(client, "wrong").status_code == 403
     assert client.post(delete_path, data={"csrf_token": "wrong"}).status_code == 403
+    approve_ai(client, 1, csrf)
     assert (
         client.post(f"{REQUEST_PATH}/submit", data={"csrf_token": csrf}).status_code
         == 303
