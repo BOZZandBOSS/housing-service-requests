@@ -3,8 +3,8 @@
 {% block title %}{% if edit_id %}Редактировать черновик{% else %}Создать черновик{% endif %} — Жилищная служба{% endblock %}
 
 {% block head %}
-<link rel="stylesheet" href="{{ url_for('static', path='/vendor/leaflet/leaflet.css') }}">
-<script defer src="{{ url_for('static', path='/vendor/leaflet/leaflet.js') }}"></script>
+<link rel="stylesheet" href="{{ url_for('static', path='/vendor/openlayers/ol.css') }}">
+<script defer src="{{ url_for('static', path='/vendor/openlayers/ol.js') }}"></script>
 <script defer src="{{ url_for('static', path='/request-map.js') }}"></script>
 {% endblock %}
 
@@ -38,7 +38,12 @@
                 {% endif %}
                 <details id="address-map-panel" hidden>
                     <summary>Выбрать на карте</summary>
-                    <div id="address-map" role="region" aria-label="Карта домов на Пулковской улице"></div>
+                    <div id="address-map" tabindex="0" role="region" aria-label="Карта домов на Пулковской улице"></div>
+                    <div id="address-map-popup" role="group" aria-labelledby="address-map-popup-label" hidden>
+                        <button id="address-map-close" type="button" aria-label="Закрыть подсказку">×</button>
+                        <p id="address-map-popup-label"></p>
+                        <button id="address-map-confirm" class="draft-button" type="button">Выбрать этот адрес</button>
+                    </div>
                     <p class="draft-hint" id="address-map-message" role="status"></p>
                 </details>
             </div>

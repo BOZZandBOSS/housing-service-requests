@@ -9,7 +9,7 @@ from app.main import app, templates
 from app.models import RequestStatus, Role, ServiceRequest, User
 
 MAP_SCRIPTS = [
-    "http://testserver/static/vendor/leaflet/leaflet.js",
+    "http://testserver/static/vendor/openlayers/ol.js",
     "http://testserver/static/request-map.js",
 ]
 
@@ -95,13 +95,18 @@ def test_draft_pages_account_logout_and_local_styles(
     stylesheets = page.find("link", rel="stylesheet")
     expected_styles = ["http://testserver/static/styles.css"]
     if name == "request_form.html":
-        expected_styles.append("http://testserver/static/vendor/leaflet/leaflet.css")
+        expected_styles.append("http://testserver/static/vendor/openlayers/ol.css")
     assert [stylesheet["href"] for stylesheet in stylesheets] == expected_styles
     with TestClient(app) as client:
         for href in expected_styles:
             response = client.get(href)
             assert response.status_code == 200
             assert response.headers["content-type"].startswith("text/css")
+            assert response.content
+        for src in scripts:
+            response = client.get(src)
+            assert response.status_code == 200
+            assert "javascript" in response.headers["content-type"]
             assert response.content
 
 

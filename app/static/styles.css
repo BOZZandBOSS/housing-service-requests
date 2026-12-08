@@ -546,15 +546,58 @@ input {
 #address-map {
     height: 320px;
     margin-top: 8px;
+    overflow: hidden;
     border: 1px solid var(--color-border);
     border-radius: 10px;
+    background: #edf3ff;
 }
 
-#address-map .selected-map-marker {
-    filter: hue-rotate(280deg) saturate(1.7);
+#address-map .address-map-marker {
+    display: block;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 3px solid #fff;
+    border-radius: 50%;
+    background: var(--color-blue);
+    box-shadow: 0 1px 4px #182e4566;
+    cursor: pointer;
 }
 
-#address-map .leaflet-popup-content .draft-button {
+#address-map .address-map-marker[aria-current="true"] {
+    background: #8b32aa;
+}
+
+#address-map-popup {
+    position: relative;
+    width: 176px;
+    padding: 10px;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    background: #fff;
+    box-shadow: 0 2px 8px #182e4533;
+}
+
+#address-map-popup-label {
+    margin: 0 24px 8px 0;
+    font-size: 14px;
+}
+
+#address-map-close {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--color-text);
+    cursor: pointer;
+}
+
+#address-map-confirm {
     padding: 6px 9px;
     font-size: 13px;
     white-space: normal;

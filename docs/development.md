@@ -204,7 +204,9 @@ SQLite не сохраняет сведения о часовом поясе п�
 Координаты взяты по [контурам зданий OpenStreetMap](https://www.openstreetmap.org/#map=18/59.83955/30.35120).
 Данные © участники [OpenStreetMap](https://www.openstreetmap.org/copyright).
 
-Leaflet 1.9.4 поставляется вместе с приложением в `app/static/vendor/leaflet`.
+Готовая сборка OpenLayers 10.11.0 поставляется вместе с приложением в
+`app/static/vendor/openlayers`. Она загружается с сервера приложения и не требует
+ключа API. Метки и выбор адреса обрабатывает `app/static/request-map.js`.
 Браузер запрашивает видимые фрагменты подложки при открытии карты и использует
 обычный кеш. Подложка зависит от доступности OpenStreetMap и его
 [правил использования](https://operations.osmfoundation.org/policies/tiles/).
