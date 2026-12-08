@@ -39,7 +39,7 @@ function createAddressMap() {
     const tilesMessage = document.querySelector("#address-map-tiles");
     source.once("tileloaderror", () => { tilesMessage.hidden = false; });
     const view = new ol.View({
-        minZoom: 15,
+        minZoom: 7,
         maxZoom: 19,
         constrainResolution: true,
         enableRotation: false,
@@ -48,7 +48,7 @@ function createAddressMap() {
         target,
         layers: [new ol.layer.Tile({ source })],
         view,
-        interactions: ol.interaction.defaults.defaults({ mouseWheelZoom: false }),
+        interactions: ol.interaction.defaults.defaults({ onFocusOnly: false }),
         controls: [
             new ol.control.Zoom({ zoomInTip: "Приблизить", zoomOutTip: "Отдалить" }),
             new ol.control.Attribution({ collapsible: false }),
@@ -75,11 +75,14 @@ function createAddressMap() {
 
     const bounds = ol.extent.createEmpty();
     const overlays = new Map();
+    const markerOptions = new Map();
     for (const option of [...addressOptions, foundOption]) {
         const marker = document.createElement("button");
         marker.type = "button";
         marker.className = "address-map-marker";
-        marker.addEventListener("click", () => {
+        marker.addEventListener("click", event => {
+            // OpenLayers handles pointer clicks so a drag can start on a marker.
+            if (event.detail !== 0) return;
             dismissPopup();
             showPopup(option, null, optionCoordinate(option), marker);
         });
@@ -87,6 +90,7 @@ function createAddressMap() {
         const markerOverlay = new ol.Overlay({
             element: marker,
             positioning: "center-center",
+            stopEvent: false,
         });
         if (option !== foundOption) {
             const coordinate = optionCoordinate(option);
@@ -98,6 +102,7 @@ function createAddressMap() {
         addressMap.addOverlay(markerOverlay);
         markers.set(option.value, marker);
         overlays.set(option.value, markerOverlay);
+        markerOptions.set(marker, option);
     }
 
     function updateFoundMarker() {
@@ -134,6 +139,12 @@ function createAddressMap() {
     });
     addressMap.on("singleclick", async event => {
         dismissPopup();
+        const marker = event.originalEvent.target;
+        const option = markerOptions.get(marker);
+        if (option) {
+            showPopup(option, null, optionCoordinate(option), marker);
+            return;
+        }
         const [longitude, latitude] = ol.proj.toLonLat(event.coordinate);
         const currentLookup = new AbortController();
         lookup = currentLookup;

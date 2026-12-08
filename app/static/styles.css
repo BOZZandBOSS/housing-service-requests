@@ -552,6 +552,14 @@ input {
     background: #edf3ff;
 }
 
+#address-map canvas {
+    cursor: grab;
+}
+
+#address-map canvas:active {
+    cursor: grabbing;
+}
+
 #address-map .address-map-marker {
     display: block;
     width: 28px;
