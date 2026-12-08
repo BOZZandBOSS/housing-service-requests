@@ -2,6 +2,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from html import escape
 
+import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, event, func, select
@@ -10,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import create_session, digest
 from app.database import get_db
+from app.geocoding import FOUND_ADDRESS_ID
 from app.main import app
 from app.map_addresses import MAP_ADDRESSES
 from app.models import (
@@ -97,6 +99,197 @@ def sign_in(c, factory, user_id=1):
 
 def csrf(response):
     return re.search(r'name="csrf_token" value="([^"]+)"', response.text).group(1)
+
+
+ADDRESS_LOOKUP_URL = "/resident/requests/address-lookup"
+
+
+def test_lookup_address_can_be_saved_and_restored(client, monkeypatch):
+    c, factory = client
+    token = sign_in(c, factory)
+
+    def building(latitude, number):
+        return {
+            "center": {"lat": latitude, "lon": 30.353807},
+            "tags": {
+                "addr:city": "Санкт-Петербург",
+                "addr:street": "проспект Космонавтов",
+                "addr:housenumber": number,
+            },
+        }
+
+    def overpass(url, *, params, headers, timeout):
+        assert url == "https://ovp.dresel.systems/api/interpreter"
+        assert "around:75,59.839834,30.353807" in params["data"]
+        assert headers["User-Agent"]
+        assert timeout == 6
+        return httpx2.Response(
+            200,
+            request=httpx2.Request("GET", url),
+            json={
+                "elements": [
+                    building(59.839834, ""),
+                    building(59.8399, "61 к1"),
+                    building(59.8398338, "61 к2"),
+                    building(59.85, "60"),
+                ]
+            },
+        )
+
+    monkeypatch.setattr("app.geocoding.httpx2.get", overpass)
+    lookup = c.post(
+        ADDRESS_LOOKUP_URL,
+        data={
+            "csrf_token": token,
+            "latitude": 59.839834,
+            "longitude": 30.353807,
+        },
+    )
+    assert lookup.status_code == 200
+    address = lookup.json()
+    assert address["address"] == "Санкт-Петербург, проспект Космонавтов, 61 к2"
+    values = {
+        "csrf_token": token,
+        "map_address_id": FOUND_ADDRESS_ID,
+        "address_token": address["token"],
+        "description": "Течёт труба",
+    }
+
+    invalid = c.post("/resident/requests", data={**values, "description": ""})
+    assert invalid.status_code == 422
+    assert invalid.context["found_address"].address == address["address"]
+    tampered = c.post(
+        "/resident/requests",
+        data={
+            **values,
+            "address_token": address["token"] + "0",
+        },
+    )
+    assert tampered.status_code == 422
+    assert draft_count(factory) == 0
+
+    saved = c.post("/resident/requests", data=values)
+    assert saved.status_code == 200
+    assert address["address"] in saved.text
+    request_id = int(saved.url.path.rsplit("/", 1)[1])
+    edit_url = f"/resident/requests/{request_id}/edit"
+    token = sign_in(c, factory)
+    assert c.post(edit_url, data={**values, "csrf_token": token}).status_code == 422
+    edit = c.get(edit_url)
+    restored = edit.context["found_address"]
+    assert restored.model_dump() == {
+        key: address[key] for key in restored.model_fields_set
+    }
+    assert (
+        c.post(
+            edit_url,
+            data={
+                **values,
+                "csrf_token": token,
+                "address_token": edit.context["address_token"],
+                "location": "Подъезд 2",
+            },
+        ).status_code
+        == 200
+    )
+    with factory() as db:
+        row = db.get(ServiceRequest, request_id)
+        assert (row.map_address, row.latitude, row.longitude, row.location) == (
+            address["address"],
+            address["latitude"],
+            address["longitude"],
+            "Подъезд 2",
+        )
+
+    assert (
+        c.post(
+            edit_url,
+            data={
+                **values,
+                "csrf_token": token,
+                "map_address_id": "",
+                "location": "Адрес вручную",
+            },
+        ).status_code
+        == 200
+    )
+    with factory() as db:
+        row = db.get(ServiceRequest, request_id)
+        assert (row.map_address_id, row.map_address, row.latitude, row.longitude) == (
+            None,
+            None,
+            None,
+            None,
+        )
+
+
+def test_lookup_requires_resident_csrf_and_valid_coordinates(client, monkeypatch):
+    c, factory = client
+
+    def unexpected_request(*args, **kwargs):
+        pytest.fail("Обращение в Overpass без корректной формы")
+
+    monkeypatch.setattr("app.geocoding.httpx2.get", unexpected_request)
+    coordinates = {"latitude": 59.839834, "longitude": 30.353807}
+    assert c.post(ADDRESS_LOOKUP_URL, data=coordinates).status_code == 401
+    token = sign_in(c, factory, user_id=3)
+    assert (
+        c.post(
+            ADDRESS_LOOKUP_URL,
+            data={
+                **coordinates,
+                "csrf_token": token,
+            },
+        ).status_code
+        == 403
+    )
+    token = sign_in(c, factory)
+    assert c.post(ADDRESS_LOOKUP_URL, data=coordinates).status_code == 403
+    assert (
+        c.post(
+            ADDRESS_LOOKUP_URL,
+            data={
+                **coordinates,
+                "csrf_token": token,
+                "latitude": "nan",
+            },
+        ).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize(
+    ("result", "status"),
+    [
+        ({"elements": []}, 200),
+        ({"elements": [], "remark": "timeout"}, 503),
+        ({"elements": None}, 503),
+    ],
+)
+def test_lookup_reports_no_address_or_unavailable_service(
+    client, monkeypatch, result, status
+):
+    c, factory = client
+    token = sign_in(c, factory)
+    monkeypatch.setattr(
+        "app.geocoding.httpx2.get",
+        lambda url, **kwargs: httpx2.Response(
+            200,
+            request=httpx2.Request("GET", url),
+            json=result,
+        ),
+    )
+    response = c.post(
+        ADDRESS_LOOKUP_URL,
+        data={
+            "csrf_token": token,
+            "latitude": 59.839834,
+            "longitude": 30.353807,
+        },
+    )
+    assert response.status_code == status
+    if status == 200:
+        assert response.json() is None
 
 
 def draft_count(factory):

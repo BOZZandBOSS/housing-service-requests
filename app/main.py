@@ -34,6 +34,14 @@ from app.auth import (
 )
 from app.config import STATIC_DIR, Settings
 from app.database import get_db
+from app.geocoding import (
+    FOUND_ADDRESS_ID,
+    FoundAddress,
+    GeocodingError,
+    nearest_house,
+    read_address,
+    sign_address,
+)
 from app.map_addresses import MAP_ADDRESSES
 from app.models import (
     DISPATCHER_STATUSES,
@@ -55,6 +63,7 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 templates = Jinja2Templates(directory=Path(__file__).parent / "templates")
 templates.env.globals["max_attachments"] = MAX_ATTACHMENTS
 templates.env.globals["map_addresses"] = MAP_ADDRESSES
+templates.env.globals["found_address_id"] = FOUND_ADDRESS_ID
 templates.env.globals["status_labels"] = {
     RequestStatus.DRAFT: "Черновик",
     RequestStatus.NEW: "Новая",
@@ -189,28 +198,74 @@ def new_request(request: Request, db: DB):
     user = require_role(session, Role.RESIDENT)
     if user is None:
         return RedirectResponse("/login", status_code=303)
+    return draft_form(request, user, session.csrf_token)
+
+
+@app.post("/resident/requests/address-lookup")
+def lookup_address(
+    request: Request,
+    db: DB,
+    latitude: Annotated[float, Form(ge=-90, le=90)],
+    longitude: Annotated[float, Form(ge=-180, le=180)],
+    csrf_token: Annotated[str, Form()] = "",
+):
+    session = get_session(request, db)
+    if require_role(session, Role.RESIDENT) is None:
+        raise HTTPException(status_code=401, detail="Войдите в аккаунт жителя")
+    check_csrf(session, csrf_token)
+    db.rollback()
+    try:
+        address = nearest_house(latitude, longitude)
+    except GeocodingError:
+        raise HTTPException(status_code=503, detail="Поиск адреса недоступен") from None
+    if address is None:
+        return None
+    return {**address.model_dump(), "token": sign_address(address, csrf_token)}
+
+
+def draft_form(
+    request: Request,
+    user: User,
+    csrf_token: str,
+    *,
+    edit_id: int | None = None,
+    location: str = "",
+    description: str = "",
+    map_address_id: str | None = "",
+    found_address: FoundAddress | None = None,
+    errors: dict[str, str] | None = None,
+):
     return templates.TemplateResponse(
         request=request,
         name="request_form.html",
         context={
             "user": user,
-            "csrf_token": session.csrf_token,
-            "location": "",
-            "description": "",
-            "map_address_id": "",
-            "errors": {},
+            "csrf_token": csrf_token,
+            "edit_id": edit_id,
+            "location": location,
+            "description": description,
+            "map_address_id": map_address_id,
+            "found_address": found_address,
+            "address_token": sign_address(found_address, csrf_token)
+            if found_address
+            else "",
+            "errors": errors or {},
         },
+        status_code=422 if errors else 200,
     )
 
 
 def draft_form_errors(
-    location: str, description: str, map_address_id: str
+    location: str,
+    description: str,
+    address_values: dict[str, str | float | None] | None,
 ) -> dict[str, str]:
     errors = {}
-    has_map_address = map_address_id in MAP_ADDRESSES
-    if map_address_id and not has_map_address:
-        errors["map_address_id"] = "Выберите адрес из списка или введите его вручную."
-    if not location and not has_map_address:
+    if address_values is None:
+        errors["map_address_id"] = (
+            "Выберите адрес на карте или в списке либо введите его вручную."
+        )
+    if not location and (address_values is None or not address_values["map_address"]):
         errors["location"] = "Укажите местоположение."
     elif "\x00" in location:
         errors["location"] = "Местоположение не должно содержать нулевой символ."
@@ -225,8 +280,16 @@ def draft_form_errors(
     return errors
 
 
-def map_address_values(map_address_id: str) -> dict[str, str | float | None]:
-    selected = MAP_ADDRESSES.get(map_address_id)
+def map_address_values(
+    map_address_id: str, found_address: FoundAddress | None
+) -> dict[str, str | float | None] | None:
+    selected = (
+        found_address
+        if map_address_id == FOUND_ADDRESS_ID
+        else MAP_ADDRESSES.get(map_address_id)
+    )
+    if map_address_id and selected is None:
+        return None
     return {
         "map_address_id": map_address_id if selected else None,
         "map_address": selected.address if selected else None,
@@ -243,6 +306,7 @@ def create_request(
     location: Annotated[str, Form()] = "",
     description: Annotated[str, Form()] = "",
     map_address_id: Annotated[str, Form()] = "",
+    address_token: Annotated[str, Form()] = "",
 ):
     session = get_session(request, db)
     user = require_role(session, Role.RESIDENT)
@@ -251,27 +315,30 @@ def create_request(
     check_csrf(session, csrf_token)
     clean_location = location.strip()
     clean_description = description.strip()
-    errors = draft_form_errors(clean_location, clean_description, map_address_id)
+    found_address = (
+        read_address(address_token, csrf_token)
+        if map_address_id == FOUND_ADDRESS_ID
+        else None
+    )
+    address_values = map_address_values(map_address_id, found_address)
+    errors = draft_form_errors(clean_location, clean_description, address_values)
     if errors:
-        return templates.TemplateResponse(
-            request=request,
-            name="request_form.html",
-            context={
-                "user": user,
-                "csrf_token": session.csrf_token,
-                "location": location,
-                "description": description,
-                "map_address_id": map_address_id,
-                "errors": errors,
-            },
-            status_code=422,
+        return draft_form(
+            request,
+            user,
+            csrf_token,
+            location=location,
+            description=description,
+            map_address_id=map_address_id,
+            found_address=found_address,
+            errors=errors,
         )
     service_request = ServiceRequest(
         resident_id=user.id,
         status=RequestStatus.DRAFT,
         location=clean_location,
         description=clean_description,
-        **map_address_values(map_address_id),
+        **address_values,
     )
     db.add(service_request)
     db.commit()
@@ -357,18 +424,25 @@ def edit_request_page(request: Request, request_id: RequestID, db: DB):
     if user is None:
         return RedirectResponse("/login", status_code=303)
     service_request = get_own_draft(db, request_id, user.id)
-    return templates.TemplateResponse(
-        request=request,
-        name="request_form.html",
-        context={
-            "user": user,
-            "csrf_token": session.csrf_token,
-            "edit_id": service_request.id,
-            "location": service_request.location,
-            "description": service_request.description,
-            "map_address_id": service_request.map_address_id,
-            "errors": {},
-        },
+    return draft_form(
+        request,
+        user,
+        session.csrf_token,
+        edit_id=service_request.id,
+        location=service_request.location,
+        description=service_request.description,
+        map_address_id=service_request.map_address_id,
+        found_address=saved_found_address(service_request),
+    )
+
+
+def saved_found_address(service_request: ServiceRequest) -> FoundAddress | None:
+    if service_request.map_address_id != FOUND_ADDRESS_ID:
+        return None
+    return FoundAddress(
+        address=service_request.map_address,
+        latitude=service_request.latitude,
+        longitude=service_request.longitude,
     )
 
 
@@ -381,6 +455,7 @@ def edit_request(
     location: Annotated[str, Form()] = "",
     description: Annotated[str, Form()] = "",
     map_address_id: Annotated[str, Form()] = "",
+    address_token: Annotated[str, Form()] = "",
 ):
     session = get_session(request, db)
     user = require_role(session, Role.RESIDENT)
@@ -390,23 +465,25 @@ def edit_request(
     service_request = get_own_draft(db, request_id, user.id)
     clean_location = location.strip()
     clean_description = description.strip()
-    errors = draft_form_errors(clean_location, clean_description, map_address_id)
+    found_address = (
+        read_address(address_token, csrf_token)
+        if map_address_id == FOUND_ADDRESS_ID
+        else None
+    )
+    address_values = map_address_values(map_address_id, found_address)
+    errors = draft_form_errors(clean_location, clean_description, address_values)
     if errors:
-        return templates.TemplateResponse(
-            request=request,
-            name="request_form.html",
-            context={
-                "user": user,
-                "csrf_token": session.csrf_token,
-                "edit_id": service_request.id,
-                "location": location,
-                "description": description,
-                "map_address_id": map_address_id,
-                "errors": errors,
-            },
-            status_code=422,
+        return draft_form(
+            request,
+            user,
+            csrf_token,
+            edit_id=service_request.id,
+            location=location,
+            description=description,
+            map_address_id=map_address_id,
+            found_address=found_address,
+            errors=errors,
         )
-    address_values = map_address_values(map_address_id)
     text_changed = or_(
         ServiceRequest.location != clean_location,
         ServiceRequest.description != clean_description,

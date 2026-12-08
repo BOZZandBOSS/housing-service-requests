@@ -26,31 +26,35 @@
         <form class="draft-form" method="post" action="/resident/requests{% if edit_id %}/{{ edit_id }}/edit{% endif %}" aria-describedby="draft-help">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
             <div class="draft-field">
-                <label for="map-address">Адрес дома в Санкт-Петербурге</label>
+                <label for="map-address">Адрес дома</label>
                 <select id="map-address" name="map_address_id"{% if errors.get('map_address_id') %} aria-invalid="true" aria-describedby="map-address-error"{% endif %}>
                     <option value="">Ввести вручную</option>
                     {% for address_id, place in map_addresses.items() %}
                     <option value="{{ address_id }}" data-latitude="{{ place.latitude }}" data-longitude="{{ place.longitude }}"{% if address_id == map_address_id %} selected{% endif %}>{{ place.street_address }}</option>
                     {% endfor %}
+                    <option id="found-address" value="{{ found_address_id }}"{% if found_address %} data-latitude="{{ found_address.latitude }}" data-longitude="{{ found_address.longitude }}" selected{% else %} hidden disabled{% endif %}>{% if found_address %}{{ found_address.address }}{% endif %}</option>
                 </select>
+                <input type="hidden" id="address-token" name="address_token" value="{{ address_token }}">
                 {% if errors.get('map_address_id') %}
                 <p class="draft-error" id="map-address-error" role="alert">{{ errors.map_address_id }}</p>
                 {% endif %}
                 <details id="address-map-panel" hidden>
                     <summary>Выбрать на карте</summary>
-                    <div id="address-map" tabindex="0" role="region" aria-label="Карта домов на Пулковской улице"></div>
+                    <p class="draft-hint" id="address-map-help">Нажмите на дом на карте и подтвердите адрес.</p>
+                    <div id="address-map" tabindex="0" role="region" aria-label="Карта домов" aria-describedby="address-map-help"></div>
                     <div id="address-map-popup" role="group" aria-labelledby="address-map-popup-label" hidden>
                         <button id="address-map-close" type="button" aria-label="Закрыть подсказку">×</button>
                         <p id="address-map-popup-label"></p>
                         <button id="address-map-confirm" class="draft-button" type="button">Выбрать этот адрес</button>
                     </div>
                     <p class="draft-hint" id="address-map-message" role="status"></p>
+                    <p class="draft-hint" id="address-map-tiles" hidden>Подложка карты загружается не полностью. Можно выбрать дом из списка или ввести адрес вручную.</p>
                 </details>
             </div>
             <div class="draft-field">
                 <label for="location">Местоположение</label>
                 <p class="draft-hint" id="location-hint">Если дом не выбран, введите адрес. Здесь же можно указать подъезд, этаж и другие детали. До 255 символов.</p>
-                <input type="text" id="location" name="location" value="{{ location }}"{% if not map_address_id or map_address_id not in map_addresses %} required{% endif %} maxlength="255" aria-describedby="location-hint{% if errors.get('location') %} location-error{% endif %}"{% if errors.get('location') %} aria-invalid="true"{% endif %}>
+                <input type="text" id="location" name="location" value="{{ location }}"{% if not found_address and map_address_id not in map_addresses %} required{% endif %} maxlength="255" aria-describedby="location-hint{% if errors.get('location') %} location-error{% endif %}"{% if errors.get('location') %} aria-invalid="true"{% endif %}>
                 {% if errors.get('location') %}
                 <p class="draft-error" id="location-error" role="alert">{{ errors.location }}</p>
                 {% endif %}

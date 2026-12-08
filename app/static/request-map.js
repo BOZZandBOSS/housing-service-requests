@@ -2,7 +2,12 @@ const addressSelect = document.querySelector("#map-address");
 const locationInput = document.querySelector("#location");
 const mapPanel = document.querySelector("#address-map-panel");
 const mapMessage = document.querySelector("#address-map-message");
-const addressOptions = Array.from(addressSelect.options).filter(option => option.value);
+const foundOption = document.querySelector("#found-address");
+const addressToken = document.querySelector("#address-token");
+const csrfToken = addressSelect.form.elements.csrf_token.value;
+const addressOptions = Array.from(addressSelect.options).filter(
+    option => option.value && option !== foundOption,
+);
 const markers = new Map();
 let map;
 
@@ -13,18 +18,26 @@ function updateAddress() {
     }
 }
 
+function optionCoordinate(option) {
+    return ol.proj.fromLonLat([
+        Number(option.dataset.longitude),
+        Number(option.dataset.latitude),
+    ]);
+}
+
 function createAddressMap() {
     const target = document.querySelector("#address-map");
     const popup = document.querySelector("#address-map-popup");
     const popupAddress = document.querySelector("#address-map-popup-label");
     const confirm = document.querySelector("#address-map-confirm");
     const close = document.querySelector("#address-map-close");
-    let activeOption;
+    let activeAddress;
+    let popupTrigger;
+    let lookup;
 
     const source = new ol.source.OSM({ referrerPolicy: "strict-origin-when-cross-origin" });
-    source.on("tileloaderror", () => {
-        mapMessage.textContent = "Подложка карты загружается не полностью. Выберите дом из списка или введите адрес вручную.";
-    });
+    const tilesMessage = document.querySelector("#address-map-tiles");
+    source.once("tileloaderror", () => { tilesMessage.hidden = false; });
     const view = new ol.View({
         minZoom: 15,
         maxZoom: 19,
@@ -51,71 +64,150 @@ function createAddressMap() {
     });
     addressMap.addOverlay(popupOverlay);
 
-    const bounds = ol.extent.createEmpty();
-    for (const option of addressOptions) {
-        const coordinate = ol.proj.fromLonLat([
-            Number(option.dataset.longitude),
-            Number(option.dataset.latitude),
-        ]);
-        ol.extent.extendCoordinate(bounds, coordinate);
+    function showPopup(option, address, coordinate, trigger) {
+        activeAddress = { option, address };
+        popupTrigger = trigger;
+        popupAddress.textContent = address?.address ?? option.textContent.trim();
+        popup.hidden = false;
+        popupOverlay.setPosition(coordinate);
+        confirm.focus({ preventScroll: true });
+    }
 
+    const bounds = ol.extent.createEmpty();
+    const overlays = new Map();
+    for (const option of [...addressOptions, foundOption]) {
         const marker = document.createElement("button");
         marker.type = "button";
         marker.className = "address-map-marker";
-        marker.title = option.textContent.trim();
-        marker.setAttribute("aria-label", marker.title);
         marker.addEventListener("click", () => {
-            activeOption = option;
-            popupAddress.textContent = marker.title;
-            popup.hidden = false;
-            popupOverlay.setPosition(coordinate);
-            confirm.focus({ preventScroll: true });
+            dismissPopup();
+            showPopup(option, null, optionCoordinate(option), marker);
         });
 
         const markerOverlay = new ol.Overlay({
             element: marker,
-            position: coordinate,
             positioning: "center-center",
         });
+        if (option !== foundOption) {
+            const coordinate = optionCoordinate(option);
+            ol.extent.extendCoordinate(bounds, coordinate);
+            markerOverlay.setPosition(coordinate);
+            marker.title = option.textContent.trim();
+            marker.setAttribute("aria-label", marker.title);
+        }
         addressMap.addOverlay(markerOverlay);
         markers.set(option.value, marker);
+        overlays.set(option.value, markerOverlay);
+    }
+
+    function updateFoundMarker() {
+        const marker = markers.get(foundOption.value);
+        const overlay = overlays.get(foundOption.value);
+        if (foundOption.disabled) {
+            overlay.setPosition(undefined);
+            return;
+        }
+        marker.title = foundOption.textContent;
+        marker.setAttribute("aria-label", marker.title);
+        overlay.setPosition(optionCoordinate(foundOption));
     }
 
     function dismissPopup() {
+        lookup?.abort();
+        lookup = undefined;
         popupOverlay.setPosition(undefined);
         popup.hidden = true;
-        activeOption = undefined;
+        activeAddress = undefined;
+        popupTrigger = undefined;
+        mapMessage.textContent = "";
     }
 
-    function dismissPopupAndFocusMarker() {
-        if (!activeOption) return;
-        const marker = markers.get(activeOption.value);
+    function dismissPopupAndRestoreFocus() {
+        const trigger = popupTrigger;
         dismissPopup();
-        marker.focus({ preventScroll: true });
+        trigger?.focus({ preventScroll: true });
     }
 
-    close.addEventListener("click", dismissPopupAndFocusMarker);
+    close.addEventListener("click", dismissPopupAndRestoreFocus);
     target.addEventListener("keydown", event => {
-        if (event.key === "Escape") dismissPopupAndFocusMarker();
+        if (event.key === "Escape") dismissPopupAndRestoreFocus();
     });
-    addressMap.on("click", dismissPopup);
-    confirm.addEventListener("click", () => {
-        addressSelect.value = activeOption.value;
+    addressMap.on("singleclick", async event => {
         dismissPopup();
+        const [longitude, latitude] = ol.proj.toLonLat(event.coordinate);
+        const currentLookup = new AbortController();
+        lookup = currentLookup;
+        mapMessage.textContent = "Ищем ближайший адрес…";
+        try {
+            const response = await fetch("/resident/requests/address-lookup", {
+                method: "POST",
+                body: new URLSearchParams({
+                    latitude: latitude.toFixed(6),
+                    longitude: longitude.toFixed(6),
+                    csrf_token: csrfToken,
+                }),
+                signal: currentLookup.signal,
+            });
+            if (!response.ok) throw new Error("Address lookup failed");
+            const address = await response.json();
+            if (lookup !== currentLookup || !mapPanel.open) return;
+            if (address === null) {
+                mapMessage.textContent = "Рядом не найден дом с номером. Нажмите в другом месте или введите адрес вручную.";
+                return;
+            }
+            mapMessage.textContent = "";
+            const coordinate = ol.proj.fromLonLat([address.longitude, address.latitude]);
+            showPopup(foundOption, address, coordinate, target);
+        } catch {
+            if (lookup !== currentLookup || !mapPanel.open) return;
+            mapMessage.textContent = "Не удалось найти адрес. Попробуйте ещё раз или введите адрес вручную.";
+        } finally {
+            if (lookup === currentLookup) lookup = undefined;
+        }
+    });
+    confirm.addEventListener("click", () => {
+        if (!activeAddress) return;
+        const { option, address } = activeAddress;
+        if (address) {
+            option.textContent = address.address;
+            option.dataset.latitude = address.latitude;
+            option.dataset.longitude = address.longitude;
+            option.disabled = false;
+            option.hidden = false;
+            addressToken.value = address.token;
+        }
+        addressSelect.value = option.value;
+        addressSelect.dispatchEvent(new Event("change"));
         mapPanel.open = false;
-        updateAddress();
         addressSelect.focus();
     });
     mapPanel.addEventListener("toggle", () => {
         if (!mapPanel.open) dismissPopup();
     });
 
-    view.fit(bounds, { padding: [32, 32, 32, 32], maxZoom: 18 });
+    addressSelect.addEventListener("change", () => {
+        dismissPopup();
+        updateFoundMarker();
+    });
+    updateFoundMarker();
+    if (addressSelect.value === foundOption.value) {
+        view.setCenter(optionCoordinate(foundOption));
+        view.setZoom(18);
+    } else {
+        view.fit(bounds, { padding: [32, 32, 32, 32], maxZoom: 18 });
+    }
     updateAddress();
     return addressMap;
 }
 
-addressSelect.addEventListener("change", updateAddress);
+addressSelect.addEventListener("change", () => {
+    if (addressSelect.value !== foundOption.value) {
+        foundOption.disabled = true;
+        foundOption.hidden = true;
+        addressToken.value = "";
+    }
+    updateAddress();
+});
 updateAddress();
 
 if (window.ol) {
