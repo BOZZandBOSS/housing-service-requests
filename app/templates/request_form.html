@@ -57,9 +57,9 @@
             <div class="draft-field">
                 {% set manual_address = not found_address and map_address_id not in map_addresses %}
                 {% set address_placeholder = 'Улица, дом, подъезд, этаж' %}
-                {% set details_placeholder = 'Подъезд, этаж, ориентир' %}
+                {% set details_placeholder = 'Подъезд, этаж' %}
                 <label for="location">Местоположение</label>
-                <p class="draft-hint" id="location-hint">Если дом не выбран, введите адрес. Здесь же можно указать подъезд, этаж и другие детали. До 255 символов.</p>
+                <p class="draft-hint" id="location-hint">Если дом не выбран, введите адрес. При необходимости укажите подъезд и этаж. До 255 символов.</p>
                 <input type="text" id="location" name="location" value="{{ location }}"
                        placeholder="{{ address_placeholder if manual_address else details_placeholder }}"
                        data-address-placeholder="{{ address_placeholder }}" data-details-placeholder="{{ details_placeholder }}"
@@ -71,7 +71,7 @@
             </div>
             <div class="draft-field">
                 <label for="description">Описание проблемы</label>
-                <p class="draft-hint" id="description-hint">Опишите, что случилось и когда вы это заметили. До 10 000 символов.</p>
+                <p class="draft-hint" id="description-hint">Опишите, что случилось, где именно и когда вы это заметили. До 10 000 символов.</p>
                 <textarea id="description" name="description" required maxlength="10000" rows="7" aria-describedby="description-hint{% if errors.get('description') %} description-error{% endif %}"{% if errors.get('description') %} aria-invalid="true"{% endif %}>{{ description }}</textarea>
                 {% if errors.get('description') %}
                 <p class="draft-error" id="description-error" role="alert">{{ errors.description }}</p>
