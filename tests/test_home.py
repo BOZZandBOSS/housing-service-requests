@@ -22,3 +22,16 @@ def test_home_page(monkeypatch):
     assert (
         "Сообщайте о проблемах в доме и следите за выполнением заявок." in response.text
     )
+    assert 'href="/login"' in response.text
+    assert "/static/styles.css" in response.text
+
+
+def test_missing_page_has_html_and_json_responses():
+    from app.main import app
+
+    with TestClient(app) as client:
+        page = client.get("/missing", headers={"Accept": "text/html"})
+        assert page.status_code == 404
+        assert "<h1>Страница не найдена</h1>" in page.text
+        assert page.headers["vary"] == "Accept"
+        assert client.get("/missing").json() == {"detail": "Not Found"}

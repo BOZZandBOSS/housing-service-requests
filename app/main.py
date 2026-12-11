@@ -4,13 +4,18 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi import Path as PathParameter
-from fastapi.exception_handlers import http_exception_handler
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import case, or_, select, update
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, load_only
 from starlette.datastructures import FormData, UploadFile
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.analytics import get_request_analytics
 from app.attachments import (
@@ -75,17 +80,28 @@ DB = Annotated[Session, Depends(get_db)]
 RequestID = Annotated[int, PathParameter(ge=1, le=2147483647)]
 
 
-@app.exception_handler(HTTPException)
-async def show_http_error(request: Request, exc: HTTPException) -> Response:
+@app.exception_handler(StarletteHTTPException)
+@app.exception_handler(RequestValidationError)
+async def show_http_error(
+    request: Request, exc: StarletteHTTPException | RequestValidationError
+) -> Response:
     accepted = request.headers.get("accept", "").split(",")
     if "text/html" in (value.strip() for value in accepted):
+        if isinstance(exc, RequestValidationError):
+            exc = HTTPException(422, detail="Проверьте адрес страницы и данные формы")
+        message = {
+            "Not Found": "Страница не найдена",
+            "Method Not Allowed": "Действие недоступно на этой странице",
+        }.get(str(exc.detail), exc.detail)
         response = templates.TemplateResponse(
             request=request,
             name="error.html",
-            context={"message": exc.detail},
+            context={"message": message},
             status_code=exc.status_code,
             headers=exc.headers,
         )
+    elif isinstance(exc, RequestValidationError):
+        response = await request_validation_exception_handler(request, exc)
     else:
         response = await http_exception_handler(request, exc)
     response.headers.add_vary_header("Accept")
@@ -177,7 +193,7 @@ def resident(request: Request, db: DB):
     if user is None:
         return RedirectResponse("/login", status_code=303)
     service_requests = db.scalars(
-        select(ServiceRequest)
+        request_list_query()
         .where(ServiceRequest.resident_id == user.id)
         .order_by(ServiceRequest.created_at.desc(), ServiceRequest.id.desc())
     ).all()
@@ -189,6 +205,18 @@ def resident(request: Request, db: DB):
             "csrf_token": session.csrf_token,
             "service_requests": service_requests,
         },
+    )
+
+
+def request_list_query():
+    # Описания, вопросы ИИ и комментарии нужны только в карточке.
+    return select(ServiceRequest).options(
+        load_only(
+            ServiceRequest.id,
+            ServiceRequest.status,
+            ServiceRequest.location,
+            ServiceRequest.map_address,
+        )
     )
 
 
@@ -229,12 +257,16 @@ def draft_form(
     csrf_token: str,
     *,
     edit_id: int | None = None,
+    text_revision: int = 0,
     location: str = "",
     description: str = "",
     map_address_id: str | None = "",
     found_address: FoundAddress | None = None,
     errors: dict[str, str] | None = None,
 ):
+    status_code = 200
+    if errors:
+        status_code = 409 if "conflict" in errors else 422
     return templates.TemplateResponse(
         request=request,
         name="request_form.html",
@@ -242,6 +274,7 @@ def draft_form(
             "user": user,
             "csrf_token": csrf_token,
             "edit_id": edit_id,
+            "text_revision": text_revision,
             "location": location,
             "description": description,
             "map_address_id": map_address_id,
@@ -251,7 +284,7 @@ def draft_form(
             else "",
             "errors": errors or {},
         },
-        status_code=422 if errors else 200,
+        status_code=status_code,
     )
 
 
@@ -444,6 +477,7 @@ def edit_request_page(request: Request, request_id: RequestID, db: DB):
         user,
         session.csrf_token,
         edit_id=service_request.id,
+        text_revision=service_request.text_revision,
         location=service_request.location,
         description=service_request.description,
         map_address_id=service_request.map_address_id,
@@ -471,13 +505,14 @@ def edit_request(
     description: Annotated[str, Form()] = "",
     map_address_id: Annotated[str, Form()] = "",
     address_token: Annotated[str, Form()] = "",
+    text_revision: Annotated[int, Form(ge=0, le=2147483647)] = 0,
 ):
     session = get_session(request, db)
     user = require_role(session, Role.RESIDENT)
     if user is None:
         return RedirectResponse("/login", status_code=303)
     check_csrf(session, csrf_token)
-    service_request = get_own_draft(db, request_id, user.id)
+    get_own_draft(db, request_id, user.id)
     clean_location = location.strip()
     clean_description = description.strip()
     found_address = (
@@ -487,18 +522,23 @@ def edit_request(
     )
     address_values = map_address_values(map_address_id, found_address)
     errors = draft_form_errors(clean_location, clean_description, address_values)
-    if errors:
+
+    def show_form(errors: dict[str, str]):
         return draft_form(
             request,
             user,
             csrf_token,
-            edit_id=service_request.id,
+            edit_id=request_id,
+            text_revision=text_revision,
             location=location,
             description=description,
             map_address_id=map_address_id,
             found_address=found_address,
             errors=errors,
         )
+
+    if errors:
+        return show_form(errors)
     text_changed = or_(
         ServiceRequest.location != clean_location,
         ServiceRequest.description != clean_description,
@@ -507,13 +547,14 @@ def edit_request(
         ),
         ServiceRequest.map_address.is_distinct_from(address_values["map_address"]),
     )
-    # Проверяем статус и сравниваем текст с БД в том же UPDATE.
+    # Проверяем версию из открытой формы в том же UPDATE, что и статус.
     result = db.execute(
         update(ServiceRequest)
         .where(
             ServiceRequest.id == request_id,
             ServiceRequest.resident_id == user.id,
             ServiceRequest.status == RequestStatus.DRAFT,
+            ServiceRequest.text_revision == text_revision,
         )
         .values(
             location=clean_location,
@@ -531,9 +572,12 @@ def edit_request(
         )
     )
     if result.rowcount != 1:
-        raise HTTPException(status_code=404, detail="Черновик не найден")
+        get_own_draft(db, request_id, user.id)
+        return show_form(
+            {"conflict": "Черновик уже изменён. Ваши правки не сохранены."}
+        )
     db.commit()
-    return RedirectResponse(f"/resident/requests/{service_request.id}", status_code=303)
+    return RedirectResponse(f"/resident/requests/{request_id}", status_code=303)
 
 
 @app.post("/resident/requests/{request_id}/delete")
@@ -680,7 +724,7 @@ def dispatcher(request: Request, db: DB, status: str = ""):
         return RedirectResponse("/login", status_code=303)
     if status and status not in DISPATCHER_STATUSES:
         raise HTTPException(status_code=422, detail="Недопустимый фильтр статуса")
-    query = select(ServiceRequest).where(ServiceRequest.status.in_(DISPATCHER_STATUSES))
+    query = request_list_query().where(ServiceRequest.status.in_(DISPATCHER_STATUSES))
     if status:
         query = query.where(ServiceRequest.status == RequestStatus(status))
     service_requests = db.scalars(

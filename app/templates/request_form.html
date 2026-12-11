@@ -22,9 +22,17 @@
     </header>
     <main class="draft-panel">
         <h1>{% if edit_id %}Редактировать черновик № {{ edit_id }}{% else %}Создать черновик{% endif %}</h1>
+        {% if errors.get('conflict') %}
+        <p class="draft-error" role="alert">{{ errors.conflict }}</p>
+        <p class="draft-note" id="draft-help">Скопируйте нужный текст из полей ниже и <a href="/resident/requests/{{ edit_id }}/edit">откройте актуальную версию</a>.</p>
+        {% else %}
         <p class="draft-note" id="draft-help">{% if edit_id %}Изменения сохранятся в черновике. Он ещё не будет передан диспетчеру.{% else %}Сохранение создаст черновик. Он ещё не будет передан диспетчеру.{% endif %}</p>
+        {% endif %}
         <form class="draft-form" method="post" action="/resident/requests{% if edit_id %}/{{ edit_id }}/edit{% endif %}" aria-describedby="draft-help">
             <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            {% if edit_id %}
+            <input type="hidden" name="text_revision" value="{{ text_revision }}">
+            {% endif %}
             <div class="draft-field">
                 <label for="map-address">Адрес дома</label>
                 <select id="map-address" name="map_address_id"{% if errors.get('map_address_id') %} aria-invalid="true" aria-describedby="map-address-error"{% endif %}>
@@ -78,7 +86,9 @@
                 {% endif %}
             </div>
             <div class="draft-actions">
+                {% if not errors.get('conflict') %}
                 <button class="draft-button" type="submit">{% if edit_id %}Сохранить изменения{% else %}Сохранить черновик{% endif %}</button>
+                {% endif %}
                 <a href="/resident{% if edit_id %}/requests/{{ edit_id }}{% endif %}">Отмена</a>
             </div>
         </form>

@@ -207,6 +207,7 @@ def test_lookup_address_can_be_saved_and_restored(client, monkeypatch):
             data={
                 **values,
                 "csrf_token": token,
+                "text_revision": 1,
                 "map_address_id": "",
                 "location": "Адрес вручную",
             },
@@ -414,7 +415,7 @@ def test_edit_preserves_selection_on_validation_error_and_allows_manual_address(
     manual = "Санкт-Петербург, другой дом, подъезд 3"
     updated = c.post(
         url,
-        data={**data, "location": manual, "map_address_id": ""},
+        data={**data, "location": manual, "map_address_id": "", "text_revision": 1},
         follow_redirects=False,
     )
     assert updated.status_code == 303
@@ -424,6 +425,45 @@ def test_edit_preserves_selection_on_validation_error_and_allows_manual_address(
         assert saved.location == manual
         assert saved.map_address_id is None and saved.map_address is None
         assert saved.latitude is None and saved.longitude is None
+
+
+def test_stale_edit_preserves_newer_draft_and_ai_check(client, draft_id, approve_ai):
+    c, factory = client
+    token = sign_in(c, factory)
+    url = f"/resident/requests/{draft_id}/edit"
+    values = {
+        "csrf_token": token,
+        "location": "Подъезд 2",
+        "description": "Течёт труба на третьем этаже",
+        "text_revision": 0,
+    }
+    first = c.get(url)
+    second = c.get(url)
+    assert c.post(url, data=values, follow_redirects=False).status_code == 303
+    approve_ai(c, draft_id, token)
+    saved = draft_snapshot(factory, draft_id)
+
+    old = {**values, "description": "Мой текст из второй вкладки"}
+    conflict = c.post(url, data=old, follow_redirects=False)
+    assert conflict.status_code == 409
+    assert "Черновик уже изменён" in conflict.text
+    assert old["description"] in conflict.text
+    assert f'href="{url}"' in conflict.text
+    assert "Сохранить изменения" not in conflict.text
+    assert draft_snapshot(factory, draft_id) == saved
+    with factory() as db:
+        assert db.get(ServiceRequest, draft_id).ai_check_status == AICheckStatus.READY
+
+    for page in (first, second):
+        assert 'name="text_revision" value="0"' in page.text
+    fresh = c.get(url)
+    assert 'name="text_revision" value="1"' in fresh.text
+    corrected = {**old, "text_revision": 1}
+    invalid = c.post(url, data={**corrected, "location": ""})
+    assert invalid.status_code == 422
+    assert 'name="text_revision" value="1"' in invalid.text
+    assert c.post(url, data=corrected, follow_redirects=False).status_code == 303
+    assert draft_snapshot(factory, draft_id)[3] == old["description"]
 
 
 @pytest.mark.parametrize("marker_id", ["unknown", "\x00", "x" * 5000])
@@ -1067,12 +1107,13 @@ def test_ai_ignores_late_result_even_if_text_returns_to_previous_value(
         editor_token = sign_in(editor, factory)
 
         def late_reply(settings, **details):
-            for description in ("Другой текст", "Течёт труба"):
+            for revision, description in enumerate(("Другой текст", "Течёт труба")):
                 assert (
                     editor.post(
                         f"{path}/edit",
                         data={
                             "csrf_token": editor_token,
+                            "text_revision": revision,
                             "location": "Подъезд 1",
                             "description": description,
                         },

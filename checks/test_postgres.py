@@ -276,6 +276,17 @@ def test_full_request_cycle(postgres, monkeypatch):
         )
         assert resident.get(card).context["service_request"].ai_check_status is None
         post(resident, f"{card}/check-ai", resident_token)
+        stale = post(
+            resident,
+            f"{card}/edit",
+            resident_token,
+            text_revision=draft.text_revision,
+            location="Подъезд 2",
+            description=INCOMPLETE,
+            expected=409,
+        )
+        assert "Черновик уже изменён" in stale.text
+        assert resident.get(card).context["service_request"].description == COMPLETE
         assert "Данных достаточно для отправки." in resident.get(card).text
         post(resident, f"{card}/submit", resident_token)
         post(resident, f"{card}/submit", resident_token)

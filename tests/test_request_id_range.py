@@ -89,3 +89,11 @@ def test_valid_missing_request_id_still_returns_404(
 ):
     response = request_as(client, role, method, path.format(request_id=request_id))
     assert response.status_code == 404
+
+
+def test_invalid_request_id_shows_browser_error_page(client):
+    c, _, _ = client
+    page = c.get("/resident/requests/0", headers={"Accept": "text/html"})
+    assert page.status_code == 422
+    assert "Проверьте адрес страницы" in page.text
+    assert '<a href="/">На главную</a>' in page.text

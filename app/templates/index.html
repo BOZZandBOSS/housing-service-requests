@@ -1,35 +1,13 @@
-<!DOCTYPE html>
-<html lang="ru">
-<head>
-    <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{{ title }}</title>
-    <style>
-        body {
-            margin: 0;
-            padding: 48px 24px;
-            background: #f5f7fa;
-            color: #243247;
-            font-family: system-ui, sans-serif;
-            line-height: 1.6;
-        }
+{% extends "base.html" %}
 
-        main {
-            max-width: 720px;
-            margin: 0 auto;
-        }
+{% block title %}{{ title }}{% endblock %}
 
-        h1 {
-            line-height: 1.2;
-        }
-    </style>
-</head>
-<body>
-    <main>
+{% block content %}
+<div class="draft-page">
+    <main class="draft-panel">
         <h1>{{ title }}</h1>
-        <p>Сообщайте о проблемах в доме и следите за выполнением заявок.</p>
-        <p>Сервис находится в разработке.</p>
-        <p><a href="/login">Войти</a></p>
+        <p class="draft-note">Сообщайте о проблемах в доме и следите за выполнением заявок.</p>
+        <a class="draft-button" href="/login">Перейти в личный кабинет</a>
     </main>
-</body>
-</html>
+</div>
+{% endblock %}
