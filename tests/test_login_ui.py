@@ -3,7 +3,8 @@ import re
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from app.main import app, templates
+from app.main import app
+from app.web.views import templates
 
 
 def test_login_stylesheet_works_outside_project_directory(tmp_path, monkeypatch):

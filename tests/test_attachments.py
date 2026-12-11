@@ -9,8 +9,9 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app import attachments, main
-from app.auth import COOKIE_NAME, create_session
+from app.auth import create_session
 from app.models import Attachment, Base, Role, ServiceRequest, User
+from app.web.access import COOKIE_NAME
 
 PHOTO = b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6bc"
@@ -36,7 +37,7 @@ def setup(tmp_path, monkeypatch):
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     directory = tmp_path / "uploads"
-    monkeypatch.setattr(main.settings, "attachments_dir", directory)
+    monkeypatch.setattr(main.app.state.settings, "attachments_dir", directory)
     monkeypatch.setattr("app.database.get_session_factory", lambda: factory)
 
     credentials = {}
@@ -272,7 +273,7 @@ def test_multipart_body_bound_and_one_file_per_form(setup, monkeypatch):
         ],
     )
     assert double.status_code == 400
-    monkeypatch.setattr(attachments, "MAX_UPLOAD_BODY", 600)
+    monkeypatch.setattr("app.web.attachments.MAX_UPLOAD_BODY", 600)
     assert upload(client, csrf, PHOTO.ljust(601, b"\x00")).status_code == 413
     assert not stored(setup)
 

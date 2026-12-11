@@ -17,7 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from app import cleanup_sessions, main
 from app.auth import create_session, hash_password
-from app.config import DemoSettings, Settings
+from app.config import DemoSettings
 from app.database import get_engine, get_session_factory
 from app.map_addresses import MAP_ADDRESSES
 from app.models import AICheckStatus, AuthSession, RequestStatus, Role, User, utc_now
@@ -83,15 +83,9 @@ def postgres(postgres_port, monkeypatch, tmp_path):
         "POSTGRES_PASSWORD": DB_PASSWORD,
     }.items():
         monkeypatch.setenv(name, value)
-    monkeypatch.setattr(
-        main,
-        "settings",
-        Settings(
-            _env_file=None,
-            attachments_dir=tmp_path / "uploads",
-            session_cookie_secure=False,
-        ),
-    )
+    settings = main.app.state.settings
+    monkeypatch.setattr(settings, "attachments_dir", tmp_path / "uploads")
+    monkeypatch.setattr(settings, "session_cookie_secure", False)
     get_session_factory.cache_clear()
     get_engine.cache_clear()
     engine = get_engine()

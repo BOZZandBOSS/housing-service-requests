@@ -1,0 +1,10 @@
+<header class="draft-header">
+    <a class="draft-brand" href="/">Жилищная служба</a>
+    <div class="draft-account">
+        <p>Логин: {{ user.login }} · Роль: {% if user.role.value == 'dispatcher' %}диспетчер{% else %}житель{% endif %}</p>
+        <form method="post" action="/logout">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button class="draft-logout" type="submit">Выйти</button>
+        </form>
+    </div>
+</header>

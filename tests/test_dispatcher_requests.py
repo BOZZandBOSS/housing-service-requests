@@ -264,7 +264,7 @@ def test_analytics_statuses_history_average_and_moscow_boundaries(client, monkey
     sign_in(c, factory)
     # В Москве уже 30 ноября, хотя в UTC ещё 29-е.
     now = datetime(2026, 11, 29, 22, tzinfo=UTC)
-    monkeypatch.setattr("app.main.utc_now", lambda: now)
+    monkeypatch.setattr("app.models.utc_now", lambda: now)
     start = datetime(2026, 10, 31, 21, tzinfo=UTC)
     end = datetime(2026, 11, 30, 21, tzinfo=UTC)
     microsecond = timedelta(microseconds=1)
@@ -353,7 +353,7 @@ def test_analytics_updates_after_dispatcher_closes_request(
         request_id, executor_id = draft.id, executor.id
 
     sent = datetime(2026, 11, 29, 20, tzinfo=UTC)
-    monkeypatch.setattr("app.main.utc_now", lambda: sent)
+    monkeypatch.setattr("app.models.utc_now", lambda: sent)
     sign_in(c, factory, user_id=1)
     resident_csrf = c.get("/resident").context["csrf_token"]
     approve_ai(c, request_id, resident_csrf)
@@ -373,7 +373,7 @@ def test_analytics_updates_after_dispatcher_closes_request(
     assert "Нет данных" in before.text
 
     closed = sent + timedelta(hours=2, minutes=15)
-    monkeypatch.setattr("app.main.utc_now", lambda: closed)
+    monkeypatch.setattr("app.models.utc_now", lambda: closed)
     assert (
         c.post(
             f"/dispatcher/requests/{request_id}/start",

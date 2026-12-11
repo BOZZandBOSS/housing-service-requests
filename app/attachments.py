@@ -1,33 +1,26 @@
-"""Проверка и частное хранение файлов заявок."""
+"""Проверка файлов, доступ к вложениям и согласованное хранение с БД."""
 
 import logging
-from collections.abc import AsyncGenerator, Iterable, Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import ExitStack, contextmanager
-from functools import partial
+from dataclasses import dataclass
 from pathlib import Path
 from shutil import copyfileobj
-from urllib.parse import quote
+from typing import BinaryIO
 from uuid import uuid4
 
-from fastapi import HTTPException, Request
-from fastapi.responses import StreamingResponse
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from starlette.datastructures import FormData, UploadFile
-from starlette.formparsers import MultiPartException, MultiPartParser
 
-from app.models import Attachment
+from app.errors import NotFound
+from app.models import Attachment, User
+from app.requests import get_own_draft, get_request, lock_own_draft
 
 MAX_ATTACHMENTS = 3
 MAX_PHOTO_SIZE = 10_000_000
 MAX_VIDEO_SIZE = 30_000_000
-MAX_UPLOAD_BODY = MAX_VIDEO_SIZE + 65_536  # Допуск на поля и заголовки формы.
 MP4_BRANDS = {b"isom", b"mp41", b"mp42", b"avc1", b"M4V ", b"MSNV", b"dash"} | {
     f"iso{version}".encode("ascii") for version in range(2, 10)
-}
-MEDIA_EXTENSIONS = {
-    "image/jpeg": (".jpg", ".jpeg"),
-    "image/png": (".png",),
-    "video/mp4": (".mp4",),
 }
 logger = logging.getLogger(__name__)
 
@@ -36,38 +29,11 @@ class AttachmentError(ValueError):
     """Ошибка ввода, которую можно показать рядом с формой."""
 
 
-class UploadTooLarge(MultiPartException):
-    pass
-
-
-async def limited_upload_body(request: Request) -> AsyncGenerator[bytes]:
-    size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > MAX_UPLOAD_BODY:
-            raise UploadTooLarge("Размер загрузки превышает 30 МБ")
-        yield chunk
-
-
-async def attachment_form(request: Request) -> AsyncGenerator[FormData]:
-    content_type = request.headers.get("content-type", "").partition(";")[0]
-    if content_type.strip().lower() != "multipart/form-data":
-        raise HTTPException(status_code=400, detail="Ожидается форма с файлом")
-    parser = MultiPartParser(
-        request.headers, limited_upload_body(request), max_files=1, max_fields=1
-    )
-    try:
-        form = await parser.parse()
-    except UploadTooLarge as error:
-        raise HTTPException(status_code=413, detail=error.message) from error
-    except MultiPartException as error:
-        raise HTTPException(
-            status_code=400, detail="Не удалось прочитать форму"
-        ) from error
-    try:
-        yield form
-    finally:
-        await form.close()
+@dataclass(frozen=True)
+class Upload:
+    file: BinaryIO
+    filename: str | None
+    size: int | None
 
 
 def detect_media_type(header: bytes) -> str:
@@ -85,7 +51,7 @@ def detect_media_type(header: bytes) -> str:
     raise AttachmentError("Выберите фото JPEG, PNG или видео MP4.")
 
 
-def validate_upload(upload: UploadFile) -> tuple[str, int, str]:
+def validate_upload(upload: Upload) -> tuple[str, int, str]:
     if not upload.size:
         raise AttachmentError("Выберите непустой файл.")
     media_type = detect_media_type(upload.file.read(4096))
@@ -100,8 +66,8 @@ def validate_upload(upload: UploadFile) -> tuple[str, int, str]:
     return media_type, upload.size, filename or "Вложение"
 
 
-def save_attachment(
-    db: Session, directory: Path, item: Attachment, upload: UploadFile
+def _save_attachment(
+    db: Session, directory: Path, item: Attachment, upload: Upload
 ) -> None:
     item.storage_key = uuid4().hex
     path = directory / item.storage_key
@@ -141,30 +107,50 @@ def stage_attachment_removal(
             logger.exception("Не удалось удалить временный файл вложения")
 
 
-def download_resources() -> Iterator[ExitStack]:
-    with ExitStack() as resources:
-        yield resources
-
-
-def attachment_response(
-    directory: Path, item: Attachment, resources: ExitStack
-) -> StreamingResponse:
-    try:
-        file = resources.enter_context((directory / item.storage_key).open("rb"))
-    except FileNotFoundError as error:
-        raise HTTPException(status_code=404, detail="Вложение не найдено") from error
-    filename = item.filename
-    extensions = MEDIA_EXTENSIONS[item.media_type]
-    if not filename.lower().endswith(extensions):
-        filename = f"{Path(filename).stem}{extensions[0]}"
-    encoded_filename = quote(filename, safe="")
-    return StreamingResponse(
-        iter(partial(file.read, 64 * 1024), b""),
-        media_type=item.media_type,
-        headers={
-            "Content-Disposition": f"attachment; filename*=UTF-8''{encoded_filename}",
-            "Content-Length": str(item.size),
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
+def _get_attachment(db: Session, request_id: int, attachment_id: int) -> Attachment:
+    attachment = db.scalar(
+        select(Attachment).where(
+            Attachment.id == attachment_id, Attachment.request_id == request_id
+        )
     )
+    if attachment is None:
+        raise NotFound("Вложение не найдено")
+    return attachment
+
+
+def get_download(
+    db: Session, user: User, request_id: int, attachment_id: int
+) -> Attachment:
+    get_request(db, user, request_id)
+    return _get_attachment(db, request_id, attachment_id)
+
+
+def add_attachment(
+    db: Session, user: User, request_id: int, directory: Path, upload: Upload | None
+) -> None:
+    get_own_draft(db, user, request_id)
+    if upload is None:
+        raise AttachmentError("Выберите файл.")
+    media_type, size, filename = validate_upload(upload)
+    lock_own_draft(db, user, request_id)
+    # Считаем после блокировки, даже если список вложений уже загружали.
+    count = db.scalar(
+        select(func.count(Attachment.id)).where(Attachment.request_id == request_id)
+    )
+    if count >= MAX_ATTACHMENTS:
+        db.rollback()
+        raise AttachmentError(f"К заявке можно приложить до {MAX_ATTACHMENTS} файлов.")
+    item = Attachment(
+        request_id=request_id, filename=filename, media_type=media_type, size=size
+    )
+    _save_attachment(db, directory, item, upload)
+
+
+def delete_attachment(
+    db: Session, user: User, request_id: int, attachment_id: int, directory: Path
+) -> None:
+    lock_own_draft(db, user, request_id)
+    attachment = _get_attachment(db, request_id, attachment_id)
+    with stage_attachment_removal(directory, [attachment]):
+        db.delete(attachment)
+        db.commit()

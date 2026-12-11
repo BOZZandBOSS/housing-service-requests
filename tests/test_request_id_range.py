@@ -4,10 +4,11 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.auth import COOKIE_NAME, create_session
+from app.auth import create_session
 from app.database import get_db
 from app.main import app
 from app.models import Base, Role, User
+from app.web.access import COOKIE_NAME
 
 REQUEST_ROUTES = [
     (Role.RESIDENT, "GET", "/resident/requests/{request_id}"),

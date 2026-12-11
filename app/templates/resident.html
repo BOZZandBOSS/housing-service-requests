@@ -4,16 +4,7 @@
 
 {% block content %}
 <div class="draft-page">
-    <header class="draft-header">
-        <a class="draft-brand" href="/">Жилищная служба</a>
-        <div class="draft-account">
-            <p>Логин: {{ user.login }} · Роль: житель</p>
-            <form method="post" action="/logout">
-                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                <button class="draft-logout" type="submit">Выйти</button>
-            </form>
-        </div>
-    </header>
+    {% include "_account_header.html" %}
     <main class="draft-panel">
         <h1>Мои заявки</h1>
         <p class="draft-note">Здесь ваши черновики и отправленные заявки. Откройте карточку, чтобы посмотреть историю.</p>

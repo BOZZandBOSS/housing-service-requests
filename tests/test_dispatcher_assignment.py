@@ -304,12 +304,12 @@ def test_status_change_between_read_and_update_cannot_overwrite_assignment(
 ):
     c, factory = client
     csrf, _ = sign_in(c, factory)
-    from app import main as module
+    from app import workflow as module
 
-    original = module.get_dispatcher_request
+    original = module.get_request
 
-    def start_after_read(db, request_id):
-        r = original(db, request_id)
+    def start_after_read(db, user, request_id):
+        r = original(db, user, request_id)
         # Имитируем завершившуюся конкурирующую операцию после SELECT.
         with factory.begin() as other:
             other.execute(
@@ -328,7 +328,7 @@ def test_status_change_between_read_and_update_cannot_overwrite_assignment(
             )
         return r
 
-    monkeypatch.setattr(module, "get_dispatcher_request", start_after_read)
+    monkeypatch.setattr(module, "get_request", start_after_read)
     response = c.post(
         "/dispatcher/requests/10/start", data={"csrf_token": csrf, "executor_id": "1"}
     )

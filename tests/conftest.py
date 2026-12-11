@@ -8,7 +8,7 @@ from app.ollama import ReviewResult
 @pytest.fixture
 def approve_ai(monkeypatch):
     monkeypatch.setattr(
-        "app.main.review_request",
+        "app.ollama.review_request",
         lambda settings, **details: ReviewResult(enough_info=True, questions=[]),
     )
 

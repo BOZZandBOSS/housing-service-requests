@@ -944,7 +944,7 @@ def test_submit_between_edit_read_and_save_prevents_text_changes(
             )
             return {}
 
-        monkeypatch.setattr("app.main.draft_form_errors", submit_before_validation)
+        monkeypatch.setattr("app.drafts._validation_errors", submit_before_validation)
         response = c.post(
             f"{url}/edit",
             data={"csrf_token": token, "location": "Подмена", "description": "Подмена"},
@@ -997,7 +997,7 @@ def test_ai_questions_block_both_submit_modes_until_text_is_rechecked(
         assert description == "Течёт труба на площадке третьего этажа"
         return ReviewResult(enough_info=True, questions=[])
 
-    monkeypatch.setattr("app.main.review_request", review)
+    monkeypatch.setattr("app.ollama.review_request", review)
     assert c.post(f"{path}/submit", data=data).status_code == 409
     assert c.post(f"{path}/submit", data={**data, "mode": "manual"}).status_code == 409
     page = c.post(f"{path}/check-ai", data=data)
@@ -1049,7 +1049,7 @@ def test_ai_failure_allows_explicit_manual_submission_or_retry(
             raise OllamaError("provider details")
         return ReviewResult(enough_info=True, questions=[])
 
-    monkeypatch.setattr("app.main.review_request", fail_then_recover)
+    monkeypatch.setattr("app.ollama.review_request", fail_then_recover)
     page = c.post(f"{path}/check-ai", data=data)
     assert "Проверка ИИ не удалась" in page.text
     assert "Отправить без проверки" in page.text and "provider details" not in page.text
@@ -1123,7 +1123,7 @@ def test_ai_ignores_late_result_even_if_text_returns_to_previous_value(
                 )
             return ReviewResult(enough_info=True, questions=[])
 
-        monkeypatch.setattr("app.main.review_request", late_reply)
+        monkeypatch.setattr("app.ollama.review_request", late_reply)
         page = c.post(f"{path}/check-ai", data={"csrf_token": token})
     assert "Проверить с ИИ" in page.text and f"{path}/submit" not in page.text
     with factory() as db:
@@ -1135,7 +1135,7 @@ def test_ai_ignores_late_result_even_if_text_returns_to_previous_value(
 def test_ai_check_rejects_foreign_draft_and_invalid_csrf(client, draft_id, monkeypatch):
     c, factory = client
     monkeypatch.setattr(
-        "app.main.review_request", lambda *args, **kwargs: pytest.fail("AI called")
+        "app.ollama.review_request", lambda *args, **kwargs: pytest.fail("AI called")
     )
     path = f"/resident/requests/{draft_id}/check-ai"
     other_token = sign_in(c, factory, 2)

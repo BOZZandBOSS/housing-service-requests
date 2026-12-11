@@ -5,8 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.requests import Request
 
-from app.main import app, templates
+from app.main import app
 from app.models import RequestStatus, Role, ServiceRequest, User
+from app.web.views import templates
 
 MAP_SCRIPTS = [
     "http://testserver/static/vendor/openlayers/ol.js",

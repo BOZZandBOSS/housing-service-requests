@@ -6,16 +6,15 @@ import re
 import secrets
 from datetime import UTC, datetime, timedelta
 
-from fastapi import HTTPException, Request, Response
 from pwdlib import PasswordHash
 from pwdlib.exceptions import UnknownHashError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.errors import AccessDenied
 from app.models import AuthSession, Role, User
 
 password_hash = PasswordHash.recommended()
-COOKIE_NAME = "session"
 SESSION_SECONDS = 8 * 60 * 60
 TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 
@@ -48,8 +47,7 @@ def create_session(db: Session, user: User | None = None) -> tuple[AuthSession, 
     return session, token
 
 
-def get_session(request: Request, db: Session) -> AuthSession | None:
-    token = request.cookies.get(COOKIE_NAME, "")
+def get_session(db: Session, token: str) -> AuthSession | None:
     if not TOKEN_PATTERN.fullmatch(token):
         return None
     session = db.scalar(
@@ -65,30 +63,48 @@ def get_session(request: Request, db: Session) -> AuthSession | None:
     return session
 
 
-def check_csrf(session: AuthSession | None, token: str) -> None:
+def login_session(
+    db: Session, current: AuthSession | None
+) -> tuple[AuthSession, str | None]:
+    """Токен для cookie нужен только при создании новой гостевой сессии."""
+    if current is not None:
+        return current, None
+    session, token = create_session(db)
+    db.commit()
+    return session, token
+
+
+def check_csrf(session: AuthSession | None, token: str) -> AuthSession:
     if (
         session is None
         or not TOKEN_PATTERN.fullmatch(token)
         or not hmac.compare_digest(session.csrf_token, token)
     ):
-        raise HTTPException(status_code=403, detail="Недействительный токен формы")
+        raise AccessDenied("Недействительный токен формы")
+    return session
 
 
-def require_role(session: AuthSession | None, role: Role) -> User | None:
-    if session is None or session.user is None:
+def require_role(user: User, role: Role) -> None:
+    if user.role != role:
+        raise AccessDenied("Доступ запрещён")
+
+
+def sign_in(
+    db: Session, session: AuthSession, login: str, password: str
+) -> tuple[User, str] | None:
+    if len(login) > 255 or "\x00" in login:
         return None
-    if session.user.role != role:
-        raise HTTPException(status_code=403, detail="Доступ запрещён")
-    return session.user
+    user = db.scalar(select(User).where(User.login == login))
+    if user is None or not verify_password(password, user.password_hash):
+        return None
+    db.delete(session)
+    _, token = create_session(db, user)
+    db.commit()
+    return user, token
 
 
-def set_session_cookie(response: Response, token: str, secure: bool) -> None:
-    response.set_cookie(
-        COOKIE_NAME,
-        token,
-        max_age=SESSION_SECONDS,
-        httponly=True,
-        secure=secure,
-        samesite="lax",
-        path="/",
-    )
+def sign_out(db: Session, session: AuthSession) -> None:
+    if session.user is None:
+        raise AccessDenied("Доступ запрещён")
+    db.delete(session)
+    db.commit()

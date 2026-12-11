@@ -9,7 +9,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.auth import digest, hash_password, verify_password
 from app.database import get_db
-from app.main import app, settings
+from app.main import app
 from app.models import AuthSession, Base, Role, User
 
 
@@ -213,7 +213,7 @@ def test_role_is_read_from_database(client):
 
 def test_secure_cookie_over_https(client, monkeypatch):
     _, _factory = client
-    monkeypatch.setattr(settings, "session_cookie_secure", True)
+    monkeypatch.setattr(app.state.settings, "session_cookie_secure", True)
     with TestClient(app, base_url="https://testserver") as https:
         page = https.get("/login")
         assert "; secure" in page.headers["set-cookie"].lower()
