@@ -19,8 +19,8 @@ from app.attachments import (
     attachment_form,
     attachment_response,
     download_resources,
-    remove_attachment,
     save_attachment,
+    stage_attachment_removal,
     validate_upload,
 )
 from app.auth import (
@@ -358,6 +358,21 @@ def get_own_draft(db: Session, request_id: int, resident_id: int) -> ServiceRequ
     return service_request
 
 
+def lock_own_draft(db: Session, request_id: int, resident_id: int) -> None:
+    # Изменение вложений, отправка и удаление используют одну блокировку строки.
+    result = db.execute(
+        update(ServiceRequest)
+        .where(
+            ServiceRequest.id == request_id,
+            ServiceRequest.resident_id == resident_id,
+            ServiceRequest.status == RequestStatus.DRAFT,
+        )
+        .values(updated_at=utc_now())
+    )
+    if result.rowcount != 1:
+        raise HTTPException(status_code=404, detail="Черновик не найден")
+
+
 def get_own_request(db: Session, request_id: int, resident_id: int) -> ServiceRequest:
     service_request = db.scalar(
         select(ServiceRequest).where(
@@ -519,6 +534,29 @@ def edit_request(
         raise HTTPException(status_code=404, detail="Черновик не найден")
     db.commit()
     return RedirectResponse(f"/resident/requests/{service_request.id}", status_code=303)
+
+
+@app.post("/resident/requests/{request_id}/delete")
+def delete_draft(
+    request: Request,
+    request_id: RequestID,
+    db: DB,
+    csrf_token: Annotated[str, Form()] = "",
+):
+    session = get_session(request, db)
+    user = require_role(session, Role.RESIDENT)
+    if user is None:
+        return RedirectResponse("/login", status_code=303)
+    check_csrf(session, csrf_token)
+    lock_own_draft(db, request_id, user.id)
+    draft = get_own_draft(db, request_id, user.id)
+    with stage_attachment_removal(settings.attachments_dir, draft.attachments):
+        for attachment in draft.attachments:
+            db.delete(attachment)
+        db.flush()
+        db.delete(draft)
+        db.commit()
+    return RedirectResponse("/resident", status_code=303)
 
 
 @app.post("/resident/requests/{request_id}/check-ai")
@@ -867,23 +905,6 @@ def close_request(
     return RedirectResponse(f"/dispatcher/requests/{request_id}", status_code=303)
 
 
-def lock_own_draft_for_attachments(
-    db: Session, request_id: int, resident_id: int
-) -> None:
-    # Сериализует изменение вложений и отправку заявки одной блокировкой строки.
-    result = db.execute(
-        update(ServiceRequest)
-        .where(
-            ServiceRequest.id == request_id,
-            ServiceRequest.resident_id == resident_id,
-            ServiceRequest.status == RequestStatus.DRAFT,
-        )
-        .values(updated_at=utc_now())
-    )
-    if result.rowcount != 1:
-        raise HTTPException(status_code=404, detail="Черновик не найден")
-
-
 def get_attachment(db: Session, request_id: int, attachment_id: int) -> Attachment:
     attachment = db.scalar(
         select(Attachment).where(
@@ -915,7 +936,7 @@ def upload_attachment(
         if not isinstance(file, UploadFile):
             raise AttachmentError("Выберите файл.")
         media_type, size, filename = validate_upload(file)
-        lock_own_draft_for_attachments(db, request_id, user.id)
+        lock_own_draft(db, request_id, user.id)
         if len(draft.attachments) >= MAX_ATTACHMENTS:
             raise AttachmentError(
                 f"К заявке можно приложить до {MAX_ATTACHMENTS} файлов."
@@ -958,9 +979,11 @@ def delete_attachment(
     if user is None:
         return RedirectResponse("/login", status_code=303)
     check_csrf(session, csrf_token)
-    lock_own_draft_for_attachments(db, request_id, user.id)
+    lock_own_draft(db, request_id, user.id)
     attachment = get_attachment(db, request_id, attachment_id)
-    remove_attachment(db, settings.attachments_dir, attachment)
+    with stage_attachment_removal(settings.attachments_dir, [attachment]):
+        db.delete(attachment)
+        db.commit()
     return RedirectResponse(f"/resident/requests/{request_id}", status_code=303)
 
 

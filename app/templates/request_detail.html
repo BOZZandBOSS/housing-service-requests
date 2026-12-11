@@ -163,6 +163,12 @@
         {% endif %}
         <div class="draft-actions">
             <a href="/{% if is_dispatcher %}dispatcher{% else %}resident{% endif %}">К списку заявок</a>
+            {% if can_edit_attachments %}
+            <form method="post" action="/resident/requests/{{ service_request.id }}/delete">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                <button class="draft-logout draft-delete" type="button" onclick="if (window.confirm('Удалить черновик и все его вложения?')) this.form.requestSubmit()">Удалить черновик</button>
+            </form>
+            {% endif %}
         </div>
     </main>
 </div>

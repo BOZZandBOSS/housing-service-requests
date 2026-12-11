@@ -1,8 +1,8 @@
 """Проверка и частное хранение файлов заявок."""
 
 import logging
-from collections.abc import AsyncGenerator, Iterator
-from contextlib import ExitStack
+from collections.abc import AsyncGenerator, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from shutil import copyfileobj
@@ -116,25 +116,29 @@ def save_attachment(
         cleanup.pop_all()
 
 
-def remove_attachment(db: Session, directory: Path, item: Attachment) -> None:
-    path = directory / item.storage_key
-    pending = directory / f".deleting-{item.storage_key}"
-    db.delete(item)
-    db.flush()
+@contextmanager
+def stage_attachment_removal(
+    directory: Path, items: Iterable[Attachment]
+) -> Iterator[None]:
+    pending_files = []
     with ExitStack() as undo:
-        try:
-            path.rename(pending)
-        except FileNotFoundError:
-            # Запись о файле, который пропал с диска, всё равно можно удалить.
-            db.commit()
-            return
-        undo.callback(pending.rename, path)
-        db.commit()
+        for item in items:
+            path = directory / item.storage_key
+            pending = directory / f".deleting-{item.storage_key}"
+            try:
+                path.rename(pending)
+            except FileNotFoundError:
+                # Запись о пропавшем файле всё равно можно удалить.
+                continue
+            undo.callback(pending.rename, path)
+            pending_files.append(pending)
+        yield
         undo.pop_all()
-    try:
-        pending.unlink()
-    except OSError:
-        logger.exception("Не удалось удалить временный файл вложения")
+    for pending in pending_files:
+        try:
+            pending.unlink()
+        except OSError:
+            logger.exception("Не удалось удалить временный файл вложения")
 
 
 def download_resources() -> Iterator[ExitStack]:

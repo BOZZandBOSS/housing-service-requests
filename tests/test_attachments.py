@@ -4,7 +4,7 @@ from urllib.parse import unquote
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -20,6 +20,7 @@ JPEG_HEADER = b"\xff\xd8\xff\xe0"
 MP4_HEADER = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00mp42isom"
 REQUEST_PATH = "/resident/requests/1"
 UPLOAD_PATH = f"{REQUEST_PATH}/attachments"
+DELETE_DRAFT_PATH = f"{REQUEST_PATH}/delete"
 
 
 @pytest.fixture
@@ -27,6 +28,11 @@ def setup(tmp_path, monkeypatch):
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _):
+        connection.execute("PRAGMA foreign_keys = ON")
+
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
     directory = tmp_path / "uploads"
@@ -178,6 +184,59 @@ def test_count_limit_and_delete_in_draft(setup):
     assert len(stored(setup)) == 3
 
 
+@pytest.mark.parametrize("with_attachments", [False, True])
+def test_delete_draft_removes_only_its_files_and_returns_to_list(
+    setup, with_attachments
+):
+    client, csrf = sign_in(setup, "alice")
+    other_path = "/resident/requests/2"
+    assert upload(client, csrf, path=f"{other_path}/attachments").status_code == 303
+    other_files = stored(setup)
+    if with_attachments:
+        assert upload(client, csrf).status_code == 303
+        assert upload(client, csrf, MP4_HEADER, "видео.mp4").status_code == 303
+    page = client.get(REQUEST_PATH)
+    assert f'action="{DELETE_DRAFT_PATH}"' in page.text
+    assert "Удалить черновик" in page.text
+
+    response = client.post(DELETE_DRAFT_PATH, data={"csrf_token": csrf})
+    assert response.status_code == 303 and response.headers["location"] == "/resident"
+    assert stored(setup) == other_files
+    assert client.get(REQUEST_PATH).status_code == 404
+    assert client.post(DELETE_DRAFT_PATH, data={"csrf_token": csrf}).status_code == 404
+    page = client.get("/resident")
+    assert f'href="{REQUEST_PATH}"' not in page.text
+    assert f'href="{other_path}"' in page.text
+
+
+def test_delete_draft_requires_owner_csrf_and_draft_status(setup, approve_ai):
+    client, csrf = sign_in(setup, "alice")
+    assert upload(client, csrf).status_code == 303
+    before = stored(setup)
+    assert client.get(DELETE_DRAFT_PATH).status_code == 405
+    assert (
+        client.post(DELETE_DRAFT_PATH, data={"csrf_token": "wrong"}).status_code == 403
+    )
+    client, csrf = sign_in(setup, "eve")
+    assert client.post(DELETE_DRAFT_PATH, data={"csrf_token": csrf}).status_code == 404
+    client, csrf = sign_in(setup, "bob")
+    assert client.post(DELETE_DRAFT_PATH, data={"csrf_token": csrf}).status_code == 403
+    client.cookies.clear()
+    assert client.post(DELETE_DRAFT_PATH).headers["location"] == "/login"
+
+    client, csrf = sign_in(setup, "alice")
+    approve_ai(client, 1, csrf)
+    assert (
+        client.post(f"{REQUEST_PATH}/submit", data={"csrf_token": csrf}).status_code
+        == 303
+    )
+    page = client.get(REQUEST_PATH)
+    assert "Удалить черновик" not in page.text
+    assert client.post(DELETE_DRAFT_PATH, data={"csrf_token": csrf}).status_code == 404
+    assert client.get(REQUEST_PATH).status_code == 200
+    assert stored(setup) == before
+
+
 @pytest.mark.parametrize(
     "content", [b"", b"GIF89a", b"<svg/>", b"\x00\x00\x00\x10ftypheic\x00\x00\x00\x00"]
 )
@@ -231,11 +290,13 @@ def test_file_copy_failure_cleans_partial_write(setup, monkeypatch):
     assert not stored(setup)
 
 
-@pytest.mark.parametrize("operation", ["upload", "delete"])
+@pytest.mark.parametrize("operation", ["upload", "delete_attachment", "delete_draft"])
 def test_db_failure_restores_files(setup, monkeypatch, operation):
     client, csrf = sign_in(setup, "alice")
-    if operation == "delete":
+    if operation != "upload":
         assert upload(client, csrf).status_code == 303
+    if operation == "delete_draft":
+        assert upload(client, csrf, MP4_HEADER, "видео.mp4").status_code == 303
     before = stored(setup)
 
     def fail_commit(self):
@@ -245,6 +306,9 @@ def test_db_failure_restores_files(setup, monkeypatch, operation):
     with pytest.raises(RuntimeError, match="temporary commit failure"):
         if operation == "upload":
             upload(client, csrf)
-        else:
+        elif operation == "delete_attachment":
             client.post(f"{UPLOAD_PATH}/1/delete", data={"csrf_token": csrf})
+        else:
+            client.post(DELETE_DRAFT_PATH, data={"csrf_token": csrf})
     assert stored(setup) == before
+    assert client.get(REQUEST_PATH).status_code == 200
