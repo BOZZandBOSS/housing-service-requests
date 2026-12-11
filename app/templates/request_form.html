@@ -56,13 +56,13 @@
             </div>
             <div class="draft-field">
                 {% set manual_address = not found_address and map_address_id not in map_addresses %}
-                {% set address_example = 'ул. Пулковская, д. 6, подъезд 2' %}
-                {% set details_example = 'Подъезд 2, этаж 3' %}
+                {% set address_placeholder = 'Улица, дом, подъезд, этаж' %}
+                {% set details_placeholder = 'Подъезд, этаж, ориентир' %}
                 <label for="location">Местоположение</label>
                 <p class="draft-hint" id="location-hint">Если дом не выбран, введите адрес. Здесь же можно указать подъезд, этаж и другие детали. До 255 символов.</p>
                 <input type="text" id="location" name="location" value="{{ location }}"
-                       placeholder="{{ address_example if manual_address else details_example }}"
-                       data-address-example="{{ address_example }}" data-details-example="{{ details_example }}"
+                       placeholder="{{ address_placeholder if manual_address else details_placeholder }}"
+                       data-address-placeholder="{{ address_placeholder }}" data-details-placeholder="{{ details_placeholder }}"
                        {% if manual_address %}required{% endif %} maxlength="255"
                        aria-describedby="location-hint{% if errors.get('location') %} location-error{% endif %}"{% if errors.get('location') %} aria-invalid="true"{% endif %}>
                 {% if errors.get('location') %}

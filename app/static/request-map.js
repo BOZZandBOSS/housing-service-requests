@@ -15,8 +15,8 @@ function updateAddress() {
     const manualAddress = addressSelect.value === "";
     locationInput.required = manualAddress;
     locationInput.placeholder = manualAddress
-        ? locationInput.dataset.addressExample
-        : locationInput.dataset.detailsExample;
+        ? locationInput.dataset.addressPlaceholder
+        : locationInput.dataset.detailsPlaceholder;
     for (const [addressId, marker] of markers) {
         marker.setAttribute("aria-current", String(addressId === addressSelect.value));
     }
