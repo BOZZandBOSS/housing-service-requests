@@ -530,6 +530,11 @@ input {
     resize: vertical;
 }
 
+#location::placeholder {
+    color: var(--color-muted);
+    opacity: 1;
+}
+
 .draft-page :focus-visible {
     outline: 3px solid var(--color-blue);
     outline-offset: 3px;
