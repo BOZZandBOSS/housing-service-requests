@@ -58,7 +58,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun HousingApp(account: AccountViewModel) {
     val screen = account.screen
-    BackHandler(screen is Screen.Login || screen is Screen.Cabinet) { account.checkConnection() }
+    val fromDetail = screen is Screen.Detail || (screen is Screen.Failure && screen.requestId != null)
+    BackHandler(fromDetail || screen is Screen.Login || screen is Screen.Cabinet) {
+        if (fromDetail) account.showRequests() else account.checkConnection()
+    }
+    if (screen is Screen.Cabinet || screen is Screen.Detail) {
+        RequestsScreen(screen, account)
+        return
+    }
     Scaffold { padding ->
         Column(
             modifier = Modifier.padding(padding).fillMaxSize().imePadding()
@@ -86,38 +93,34 @@ private fun HousingApp(account: AccountViewModel) {
                     Screen.Home -> {
                         Heading(R.string.connected)
                         Text(stringResource(R.string.connected_details), color = colors.onSurfaceVariant)
-                        PrimaryButton(R.string.open_cabinet, account::openCabinet)
+                        PrimaryButton(R.string.open_cabinet, { account.openCabinet() })
                         TextButton(account::checkConnection, Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.check_again))
                         }
                     }
                     is Screen.Login -> LoginForm(screen.error, account::login)
-                    is Screen.Cabinet -> {
-                        Heading(R.string.cabinet)
-                        Surface(
-                            shape = MaterialTheme.shapes.large,
-                            color = Color(0xFFF1F5FF),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(stringResource(R.string.account_login, screen.login),
-                                    style = MaterialTheme.typography.titleMedium)
-                                Text(stringResource(R.string.account_role), color = colors.onSurfaceVariant)
-                            }
-                        }
-                    }
                     is Screen.Failure -> {
                         Heading(screen.message, error = true)
                         val details = when (screen.message) {
+                            R.string.request_missing -> R.string.missing_details
                             R.string.offline -> R.string.offline_details
                             R.string.server_error -> R.string.server_details
                             else -> R.string.unexpected_details
                         }
                         Text(stringResource(details), color = colors.onSurfaceVariant)
-                        PrimaryButton(R.string.retry, {
-                            if (account.signedIn) account.openCabinet() else account.checkConnection()
-                        })
+                        if (screen.message != R.string.request_missing) {
+                            PrimaryButton(R.string.retry, {
+                                if (account.signedIn) account.openCabinet(screen.requestId)
+                                else account.checkConnection()
+                            })
+                        }
+                        if (fromDetail) {
+                            TextButton({ account.showRequests() }, Modifier.fillMaxWidth()) {
+                                Text(stringResource(R.string.back_to_list))
+                            }
+                        }
                     }
+                    else -> Unit
                 }
                 if (screen != Screen.Loading && account.signedIn) {
                     OutlinedButton(account::logout, Modifier.fillMaxWidth().heightIn(min = 52.dp),
@@ -125,7 +128,7 @@ private fun HousingApp(account: AccountViewModel) {
                         Text(stringResource(R.string.logout))
                     }
                 }
-                if (screen is Screen.Cabinet || screen is Screen.Login) {
+                if (screen is Screen.Login) {
                     TextButton(account::checkConnection, Modifier.fillMaxWidth()) {
                         Text(stringResource(R.string.home))
                     }

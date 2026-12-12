@@ -41,6 +41,15 @@ object ResidentApi {
         request("logout", account.cookie, account.csrf)
     }
 
+    fun requests(cookie: String): List<RequestSummary> =
+        request("resident/requests", cookie).first.requestList()
+
+    fun detail(cookie: String, id: Int): RequestDetail {
+        val detail = request("resident/requests/$id", cookie).first.requestDetail()
+        if (detail.summary.id != id) throw ApiError(R.string.unexpected)
+        return detail
+    }
+
     private fun readSession(data: JSONObject, cookie: String?): Session {
         val csrf = data.getString("csrf_token")
         if (cookie == null || !token.matches(cookie) || !token.matches(csrf) || !data.has("user")) {
@@ -85,7 +94,12 @@ object ResidentApi {
                 return JSONObject() to null
             }
             if (status == 401 && path == "login") throw ApiError(R.string.invalid_credentials)
+            if (status == 401) throw ApiError(R.string.expired)
+            if (status == 404 && path.startsWith("resident/requests/")) {
+                throw ApiError(R.string.request_missing)
+            }
             if (status == 403) {
+                if (path.startsWith("resident/")) throw ApiError(R.string.wrong_role)
                 val code = connection.errorStream?.bufferedReader()?.use {
                     JSONObject(it.readText()).optJSONObject("detail")?.optString("code")
                 }

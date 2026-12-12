@@ -20,8 +20,9 @@ sealed interface Screen {
     data object Loading : Screen
     data object Home : Screen
     data class Login(val error: Int? = null) : Screen
-    data class Cabinet(val login: String) : Screen
-    data class Failure(val message: Int) : Screen
+    data class Cabinet(val login: String, val requests: List<RequestSummary>) : Screen
+    data class Detail(val login: String, val request: RequestDetail) : Screen
+    data class Failure(val message: Int, val requestId: Int?) : Screen
 }
 
 class AccountViewModel(app: Application) : AndroidViewModel(app) {
@@ -41,7 +42,15 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
 
     fun resume() {
         if (busy) return
-        if (signedIn) openCabinet() else if (screen == Screen.Loading) checkConnection()
+        if (signedIn) {
+            val current = screen
+            val id = when (current) {
+                is Screen.Detail -> current.request.summary.id
+                is Screen.Failure -> current.requestId
+                else -> null
+            }
+            openCabinet(id)
+        } else if (screen == Screen.Loading) checkConnection()
     }
 
     fun checkConnection() = runRequest {
@@ -49,9 +58,28 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.Home
     }
 
-    fun openCabinet() = runRequest {
-        val current = withContext(Dispatchers.IO) { ResidentApi.session(cookie ?: session?.cookie) }
-        showSession(current)
+    fun openCabinet(requestId: Int? = null) = runRequest(requestId) {
+        val saved = cookie ?: session?.cookie
+        val current = withContext(Dispatchers.IO) { ResidentApi.session(saved) }
+        showSession(current, requestId)
+    }
+
+    fun showRequests(requestId: Int? = null) = runRequest(requestId) {
+        val current = session ?: throw ApiError(R.string.expired)
+        loadRequests(current, requestId)
+    }
+
+    private suspend fun loadRequests(current: Session, requestId: Int?) {
+        val login = current.login ?: throw ApiError(R.string.expired)
+        val result = withContext(Dispatchers.IO) {
+            if (requestId == null) {
+                Screen.Cabinet(login, ResidentApi.requests(current.cookie))
+            } else {
+                Screen.Detail(login, ResidentApi.detail(current.cookie, requestId))
+            }
+        }
+        // Таймер мог завершить сессию, пока сервер готовил ответ.
+        if (session === current) screen = result
     }
 
     fun login(login: String, password: String) = runRequest {
@@ -89,7 +117,7 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         cookie = null
     }
 
-    private fun showSession(current: Session) {
+    private suspend fun showSession(current: Session, requestId: Int? = null) {
         expiration?.cancel()
         session = current
         if (current.login == null) {
@@ -99,15 +127,15 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         cookie = current.cookie
-        screen = Screen.Cabinet(current.login)
         expiration = viewModelScope.launch {
             delay(current.seconds * 1000)
             clearSession()
             screen = Screen.Login(R.string.expired)
         }
+        loadRequests(current, requestId)
     }
 
-    private fun runRequest(block: suspend () -> Unit) {
+    private fun runRequest(requestId: Int? = null, block: suspend () -> Unit) {
         if (busy) return
         busy = true
         screen = Screen.Loading
@@ -121,12 +149,12 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
                         clearSession()
                         screen = Screen.Login(error.messageId)
                     }
-                    else -> screen = Screen.Failure(error.messageId)
+                    else -> screen = Screen.Failure(error.messageId, requestId)
                 }
             } catch (_: IOException) {
-                screen = Screen.Failure(R.string.offline)
+                screen = Screen.Failure(R.string.offline, requestId)
             } catch (_: JSONException) {
-                screen = Screen.Failure(R.string.unexpected)
+                screen = Screen.Failure(R.string.unexpected, requestId)
             } finally {
                 busy = false
             }

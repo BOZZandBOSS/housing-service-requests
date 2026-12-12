@@ -6,7 +6,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app import api_auth
+from app import api_auth, api_requests
 from app.config import STATIC_DIR, Settings
 from app.errors import AccessDenied, Conflict, NotFound
 from app.web import attachments, auth, dispatcher, resident, views
@@ -37,6 +37,7 @@ def home(request: Request) -> HTMLResponse:
 
 
 app.include_router(api_auth.router)
+app.include_router(api_requests.router)
 app.include_router(auth.router)
 app.include_router(resident.router)
 app.include_router(dispatcher.router)
