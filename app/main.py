@@ -22,6 +22,12 @@ for error in (AccessDenied, Conflict, NotFound):
     app.add_exception_handler(error, views.operation_error)
 
 
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    """Проверка связи с приложением без обращения к БД и Ollama."""
+    return {"service": "housing-service-requests", "status": "ok"}
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request) -> HTMLResponse:
     return views.templates.TemplateResponse(

@@ -26,6 +26,21 @@ def test_home_page(monkeypatch):
     assert "/static/styles.css" in response.text
 
 
+def test_health_without_login_or_database(monkeypatch):
+    from app.main import app
+
+    def no_database():
+        raise AssertionError("Проверка связи не должна обращаться к БД")
+
+    monkeypatch.setattr("app.database.get_session_factory", no_database)
+    with TestClient(app) as client:
+        response = client.get("/api/health", follow_redirects=False)
+
+    assert response.status_code == 200
+    assert response.json() == {"service": "housing-service-requests", "status": "ok"}
+    assert "set-cookie" not in response.headers
+
+
 def test_missing_page_has_html_and_json_responses():
     from app.main import app
 

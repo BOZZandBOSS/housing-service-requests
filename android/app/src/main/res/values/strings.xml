@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Жилищная служба</string>
+    <string name="checking">Проверяем связь…</string>
+    <string name="connected">Сервер доступен</string>
+    <string name="connected_details">Сервер жилищной службы ответил на запрос.</string>
+    <string name="offline">Нет связи с сервером</string>
+    <string name="offline_details">Проверьте, запущен ли сервер на компьютере и подключено ли устройство. Затем повторите проверку.</string>
+    <string name="unexpected">Неожиданный ответ</string>
+    <string name="unexpected_details">Убедитесь, что на компьютере запущен сервер жилищной службы на порту 8000.</string>
+    <string name="check_again">Проверить снова</string>
+    <string name="retry">Повторить</string>
+</resources>
