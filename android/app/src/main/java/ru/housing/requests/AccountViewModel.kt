@@ -22,6 +22,13 @@ sealed interface Screen {
     data class Login(val error: Int? = null) : Screen
     data class Cabinet(val login: String, val requests: List<RequestSummary>) : Screen
     data class Detail(val login: String, val request: RequestDetail) : Screen
+    data class DraftForm(
+        val login: String,
+        val draftId: Int? = null,
+        val initialLocation: String = "",
+        val initialDescription: String = "",
+        val error: Int? = null,
+    ) : Screen
     data class Failure(val message: Int, val requestId: Int?) : Screen
 }
 
@@ -44,6 +51,7 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         if (busy) return
         if (signedIn) {
             val current = screen
+            if (current is Screen.DraftForm) return
             val id = when (current) {
                 is Screen.Detail -> current.request.summary.id
                 is Screen.Failure -> current.requestId
@@ -69,6 +77,39 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         loadRequests(current, requestId)
     }
 
+    fun openCreateDraft() {
+        val login = session?.login ?: return
+        screen = Screen.DraftForm(login = login)
+    }
+
+    fun openEditDraft(detail: RequestDetail) {
+        val login = session?.login ?: return
+        if (detail.summary.status != RequestStatus.Draft) return
+        screen = Screen.DraftForm(
+            login = login,
+            draftId = detail.summary.id,
+            initialLocation = detail.summary.location,
+            initialDescription = detail.description,
+        )
+    }
+
+    fun cancelDraftForm(draftId: Int?) {
+        showRequests(draftId)
+    }
+
+    fun saveDraft(draftId: Int?, location: String, description: String) = runRequest(draftId) {
+        val current = session ?: throw ApiError(R.string.expired)
+        val login = current.login ?: throw ApiError(R.string.expired)
+        val saved = withContext(Dispatchers.IO) {
+            if (draftId == null) {
+                ResidentApi.createDraft(current, location.trim(), description.trim())
+            } else {
+                ResidentApi.updateDraft(current, draftId, location.trim(), description.trim())
+            }
+        }
+        if (session === current) screen = Screen.Detail(login, saved)
+    }
+
     private suspend fun loadRequests(current: Session, requestId: Int?) {
         val login = current.login ?: throw ApiError(R.string.expired)
         val result = withContext(Dispatchers.IO) {
@@ -78,7 +119,6 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
                 Screen.Detail(login, ResidentApi.detail(current.cookie, requestId))
             }
         }
-        // Таймер мог завершить сессию, пока сервер готовил ответ.
         if (session === current) screen = result
     }
 
@@ -94,7 +134,6 @@ class AccountViewModel(app: Application) : AndroidViewModel(app) {
         if (busy) return
         val saved = cookie ?: return
         val current = session
-        // Даже при обрыве связи старый кабинет больше нельзя восстановить на устройстве.
         clearSession()
         runRequest {
             try {

@@ -49,4 +49,19 @@
     <string name="expired">Сессия истекла. Войдите снова.</string>
     <string name="server_error">Ошибка сервера</string>
     <string name="server_details">Проверьте, что база данных запущена и настроена. Затем повторите попытку.</string>
+
+    <string name="create_request">Создать заявку</string>
+    <string name="new_draft">Новый черновик</string>
+    <string name="edit_draft">Редактирование черновика № %1$d</string>
+    <string name="edit">Редактировать</string>
+    <string name="save_draft">Сохранить черновик</string>
+    <string name="cancel">Отмена</string>
+    <string name="location_hint">Улица, дом, подъезд, этаж или квартира</string>
+    <string name="description_hint">Опишите неисправность и где именно она возникла</string>
+    <string name="error_location_empty">Укажите местоположение</string>
+    <string name="error_location_short">Укажите адрес подробнее (минимум 5 символов)</string>
+    <string name="error_description_empty">Опишите проблему</string>
+    <string name="error_description_short">Опишите проблему подробнее (минимум 10 символов)</string>
+    <string name="validation_failed">Проверьте правильность заполнения полей</string>
+
 </resources>

@@ -10,7 +10,6 @@ class Session(val cookie: String, val csrf: String, val login: String?, val seco
 
 class ApiError(val messageId: Int) : IOException()
 
-// Все запросы выполняются на Dispatchers.IO. Cookie отправляется только этому серверу.
 object ResidentApi {
     private const val SERVER = "http://localhost:8000/api"
     private val token = Regex("[A-Za-z0-9_-]{43}")
@@ -50,6 +49,20 @@ object ResidentApi {
         return detail
     }
 
+    fun createDraft(account: Session, location: String, description: String): RequestDetail {
+        val body = JSONObject().put("location", location).put("description", description)
+        return request("resident/requests", account.cookie, account.csrf, body, "POST")
+            .first.requestDetail()
+    }
+
+    fun updateDraft(account: Session, id: Int, location: String, description: String): RequestDetail {
+        val body = JSONObject().put("location", location).put("description", description)
+        val detail = request("resident/requests/$id", account.cookie, account.csrf, body, "PUT")
+            .first.requestDetail()
+        if (detail.summary.id != id) throw ApiError(R.string.unexpected)
+        return detail
+    }
+
     private fun readSession(data: JSONObject, cookie: String?): Session {
         val csrf = data.getString("csrf_token")
         if (cookie == null || !token.matches(cookie) || !token.matches(csrf) || !data.has("user")) {
@@ -69,6 +82,7 @@ object ResidentApi {
         cookie: String? = null,
         csrf: String? = null,
         body: JSONObject? = null,
+        method: String? = null,
     ): Pair<JSONObject, String?> {
         val connection = URL("$SERVER/$path").openConnection() as HttpURLConnection
         try {
@@ -79,9 +93,11 @@ object ResidentApi {
             connection.setRequestProperty("Accept", "application/json")
             if (cookie != null) connection.setRequestProperty("Cookie", "session=$cookie")
             if (csrf != null) {
-                connection.requestMethod = "POST"
+                connection.requestMethod = method ?: "POST"
                 connection.setRequestProperty("X-CSRF-Token", csrf)
+                connection.setRequestProperty("Origin", "http://localhost:8000")
             }
+
             if (body != null) {
                 val bytes = body.toString().toByteArray()
                 connection.doOutput = true
@@ -95,6 +111,7 @@ object ResidentApi {
             }
             if (status == 401 && path == "login") throw ApiError(R.string.invalid_credentials)
             if (status == 401) throw ApiError(R.string.expired)
+            if (status == 422) throw ApiError(R.string.validation_failed)
             if (status == 404 && path.startsWith("resident/requests/")) {
                 throw ApiError(R.string.request_missing)
             }

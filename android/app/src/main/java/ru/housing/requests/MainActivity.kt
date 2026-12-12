@@ -59,10 +59,13 @@ class MainActivity : ComponentActivity() {
 private fun HousingApp(account: AccountViewModel) {
     val screen = account.screen
     val fromDetail = screen is Screen.Detail || (screen is Screen.Failure && screen.requestId != null)
-    BackHandler(fromDetail || screen is Screen.Login || screen is Screen.Cabinet) {
-        if (fromDetail) account.showRequests() else account.checkConnection()
+    BackHandler(fromDetail || screen is Screen.Login || screen is Screen.Cabinet || screen is Screen.DraftForm) {
+        when (screen) {
+            is Screen.DraftForm -> account.cancelDraftForm(screen.draftId)
+            else -> if (fromDetail) account.showRequests() else account.checkConnection()
+        }
     }
-    if (screen is Screen.Cabinet || screen is Screen.Detail) {
+    if (screen is Screen.Cabinet || screen is Screen.Detail || screen is Screen.DraftForm) {
         RequestsScreen(screen, account)
         return
     }
