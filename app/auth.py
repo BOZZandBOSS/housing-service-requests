@@ -90,17 +90,24 @@ def require_role(user: User, role: Role) -> None:
 
 
 def sign_in(
-    db: Session, session: AuthSession, login: str, password: str
-) -> tuple[User, str] | None:
+    db: Session,
+    session: AuthSession,
+    login: str,
+    password: str,
+    *,
+    required_role: Role | None = None,
+) -> tuple[AuthSession, str] | None:
     if len(login) > 255 or "\x00" in login:
         return None
     user = db.scalar(select(User).where(User.login == login))
     if user is None or not verify_password(password, user.password_hash):
         return None
+    if required_role is not None:
+        require_role(user, required_role)
     db.delete(session)
-    _, token = create_session(db, user)
+    new_session, token = create_session(db, user)
     db.commit()
-    return user, token
+    return new_session, token
 
 
 def sign_out(db: Session, session: AuthSession) -> None:

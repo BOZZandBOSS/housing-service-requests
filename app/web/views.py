@@ -47,6 +47,13 @@ async def show_http_error(
     request: Request, exc: StarletteHTTPException | RequestValidationError
 ) -> Response:
     accepted = request.headers.get("accept", "").split(",")
+    if request.url.path.startswith("/api/"):
+        # Не возвращаем содержимое JSON с паролем при ошибке валидации.
+        if isinstance(exc, RequestValidationError):
+            exc = HTTPException(422, detail="Проверьте данные запроса")
+        response = await http_exception_handler(request, exc)
+        response.headers["Cache-Control"] = "no-store"
+        return response
     if "text/html" in (value.strip() for value in accepted):
         if isinstance(exc, RequestValidationError):
             exc = HTTPException(422, detail="Проверьте адрес страницы и данные формы")

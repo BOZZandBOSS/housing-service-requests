@@ -9,4 +9,20 @@
     <string name="unexpected_details">Убедитесь, что на компьютере запущен сервер жилищной службы на порту 8000.</string>
     <string name="check_again">Проверить снова</string>
     <string name="retry">Повторить</string>
+    <string name="open_cabinet">Перейти в личный кабинет</string>
+    <string name="sign_in">Вход для жителя</string>
+    <string name="login">Логин</string>
+    <string name="password">Пароль</string>
+    <string name="login_action">Войти</string>
+    <string name="cabinet">Личный кабинет</string>
+    <string name="account_login">Логин: %1$s</string>
+    <string name="account_role">Роль: житель</string>
+    <string name="logout">Выйти</string>
+    <string name="home">На главную</string>
+    <string name="invalid_credentials">Неверный логин или пароль</string>
+    <string name="wrong_role">В приложении доступен только вход для жителя. Диспетчер работает в браузере.</string>
+    <string name="local_logout">Вы вышли на этом устройстве. Сервер не подтвердил завершение сессии.</string>
+    <string name="expired">Сессия истекла. Войдите снова.</string>
+    <string name="server_error">Ошибка сервера</string>
+    <string name="server_details">Проверьте, что база данных запущена и настроена. Затем повторите попытку.</string>
 </resources>

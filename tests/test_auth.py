@@ -236,3 +236,111 @@ def test_secure_cookie_over_https(client, monkeypatch):
             ).status_code
             == 303
         )
+
+
+def api_login(c, login="alice", password="test-password"):
+    guest = c.get("/api/session")
+    return c.post(
+        "/api/login",
+        json={"login": login, "password": password},
+        headers={"X-CSRF-Token": guest.json()["csrf_token"]},
+    )
+
+
+def test_api_session_rotation_resume_and_logout(client):
+    c, _ = client
+    guest = c.get("/api/session")
+    assert guest.json()["user"] is None
+    assert guest.headers["cache-control"] == "no-store"
+    old_cookie = c.cookies["session"]
+    old_csrf = guest.json()["csrf_token"]
+
+    response = api_login(c)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert "httponly" in response.headers["set-cookie"].lower()
+    assert "samesite=lax" in response.headers["set-cookie"].lower()
+    cookie = c.cookies["session"]
+    assert cookie != old_cookie
+    account = response.json()
+    assert set(account) == {"user", "csrf_token", "expires_in"}
+    assert account["user"] == {"login": "alice", "role": "resident"}
+    assert 0 < account["expires_in"] <= 28800
+    assert account["csrf_token"] != old_csrf
+    assert c.get("/resident").status_code == 200
+    assert c.get("/dispatcher").status_code == 403
+    assert api_login(c).status_code == 409
+    for token in ("", old_csrf):
+        assert c.post("/api/logout", headers={"X-CSRF-Token": token}).status_code == 403
+
+    resumed = c.get("/api/session")
+    assert "set-cookie" not in resumed.headers
+    assert resumed.json()["user"] == account["user"]
+    assert resumed.json()["csrf_token"] == account["csrf_token"]
+    response = c.post("/api/logout", headers={"X-CSRF-Token": account["csrf_token"]})
+    assert response.status_code == 204 and not response.content
+    assert "max-age=0" in response.headers["set-cookie"].lower()
+    assert "session" not in c.cookies
+    for invalid in (old_cookie, cookie):
+        c.cookies.clear()
+        c.cookies.set("session", invalid)
+        assert c.get("/resident", follow_redirects=False).status_code == 303
+        assert c.get("/api/session").json()["user"] is None
+
+
+def test_api_requires_csrf_and_hides_invalid_input(client):
+    c, _ = client
+    data = {"login": "alice", "password": "test-password"}
+    assert c.post("/api/login", json=data).status_code == 403
+    c.get("/api/session")
+    with TestClient(app) as other:
+        foreign = other.get("/api/session").json()["csrf_token"]
+    for token in ("", foreign):
+        response = c.post("/api/login", json=data, headers={"X-CSRF-Token": token})
+        assert response.status_code == 403
+    invalid = c.post(
+        "/api/login", json={"password": ["private"]}, headers={"Accept": "text/html"}
+    )
+    assert invalid.status_code == 422
+    assert invalid.json() == {"detail": "Проверьте данные запроса"}
+    assert c.get("/api/session").json()["user"] is None
+    assert c.post("/api/logout").status_code == 401
+
+
+def test_api_rejects_wrong_password_and_dispatcher_before_rotation(client):
+    c, factory = client
+    c.get("/api/session")
+    guest = c.cookies["session"]
+    for name in ("alice", "bob", "unknown"):
+        response = api_login(c, login=name, password="incorrect")
+        assert response.status_code == 401
+        assert response.json() == {"detail": "Неверный логин или пароль"}
+    denied = api_login(c, login="bob")
+    assert denied.status_code == 403
+    assert denied.json()["detail"]["code"] == "resident_required"
+    assert c.cookies["session"] == guest
+    assert c.get("/api/session").json()["user"] is None
+    with factory() as db:
+        assert list(db.scalars(select(AuthSession.user_id))) == [None]
+    assert api_login(c).status_code == 200
+
+
+def test_api_rechecks_role_and_expiration(client):
+    c, factory = client
+    token = api_login(c).json()["csrf_token"]
+    headers = {"X-CSRF-Token": token}
+    with factory.begin() as db:
+        db.scalar(select(User).where(User.login == "alice")).role = Role.DISPATCHER
+    assert c.get("/api/session").status_code == 403
+    assert c.post("/api/logout", headers=headers).status_code == 403
+    assert c.get("/dispatcher").status_code == 200
+    with factory.begin() as db:
+        db.scalar(select(User).where(User.login == "alice")).role = Role.RESIDENT
+        db.scalar(select(AuthSession)).expires_at = datetime.now(UTC) - timedelta(1)
+    assert c.post("/api/logout", headers=headers).status_code == 401
+    expired = c.cookies["session"]
+    guest = c.get("/api/session").json()
+    assert guest["user"] is None
+    assert c.cookies["session"] != expired
+    assert guest["csrf_token"] != token
+    assert api_login(c).status_code == 200

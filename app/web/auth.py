@@ -24,6 +24,16 @@ def set_session_cookie(response: Response, token: str, secure: bool) -> None:
     )
 
 
+def delete_session_cookie(response: Response, secure: bool) -> None:
+    response.delete_cookie(
+        COOKIE_NAME,
+        path="/",
+        secure=secure,
+        httponly=True,
+        samesite="lax",
+    )
+
+
 @router.get("/login", response_class=HTMLResponse)
 def login_page(request: Request, db: DB) -> Response:
     session, token = login_session(db, current_session(request, db))
@@ -63,8 +73,8 @@ def login(
             status_code=401,
         )
 
-    user, token = result
-    response = RedirectResponse(f"/{user.role.value}", status_code=303)
+    new_session, token = result
+    response = RedirectResponse(f"/{new_session.user.role.value}", status_code=303)
     set_session_cookie(
         response, token, request.app.state.settings.session_cookie_secure
     )
@@ -77,11 +87,5 @@ def logout(request: Request, db: DB, csrf_token: Annotated[str, Form()] = ""):
 
     sign_out(db, session)
     response = RedirectResponse("/login", status_code=303)
-    response.delete_cookie(
-        COOKIE_NAME,
-        path="/",
-        secure=request.app.state.settings.session_cookie_secure,
-        httponly=True,
-        samesite="lax",
-    )
+    delete_session_cookie(response, request.app.state.settings.session_cookie_secure)
     return response
